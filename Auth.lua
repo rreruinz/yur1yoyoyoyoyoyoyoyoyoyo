@@ -7,7 +7,7 @@
 --   REGISTER page account (username, password, confirm password) on the left, the license key on the right -> "register"
 --                 The server checks the key (it must exist, be unused and not revoked), makes the account
 --                 and marks the key as used. Then the window goes to the LOGIN page.
---   LOGIN page    Username + Password -> "log in"
+--   LOGIN page    Username + Password + "remember me" -> "login" (remember me off = the session is not saved)
 --                 The server checks the password and the HWID. The first time an account logs in, the
 --                 HWID of that device is saved on the account; from then on only that device can log in.
 --   WELCOME page  Shown on load when this device already has a saved session (small, compact window).
@@ -792,9 +792,14 @@ function Auth.new(opts)
 
 	-- a labelled text field. masked = shows * instead of the text (the real text is kept in f.real)
 	-- eye = a show / hide switch on the right of a masked field
-	local function makeField(parent, y, caption, placeholder, masked, eye)
+	-- lightCaption = the caption is dim and turns white and bold while the field has focus
+	local function makeField(parent, y, caption, placeholder, masked, eye, lightCaption)
 		local f = { real = "", revealed = false }
-		local cap = label(parent, caption, UDim2.fromOffset(0, y), UDim2.new(1, 0, 0, 16), FONT, SMALL_SIZE, TEXT_COLOR)
+		local capColor = TEXT_COLOR
+		if lightCaption then
+			capColor = DIM_TEXT
+		end
+		local cap = label(parent, caption, UDim2.fromOffset(0, y), UDim2.new(1, 0, 0, 16), FONT, SMALL_SIZE, capColor)
 		local box = new("TextBox", {
 			Position = UDim2.fromOffset(0, y + 17),
 			Size = UDim2.new(1, 0, 0, FIELD_H),
@@ -832,10 +837,18 @@ function Auth.new(opts)
 		box.Focused:Connect(function()
 			focused = true
 			TweenService:Create(st, FAST, { Color = ACCENT }):Play()
+			if lightCaption then
+				cap.Font = FONT_BOLD
+				TweenService:Create(cap, FAST, { TextColor3 = TEXT_COLOR }):Play()
+			end
 		end)
 		box.FocusLost:Connect(function(enterPressed)
 			focused = false
 			TweenService:Create(st, FAST, { Color = BORDER }):Play()
+			if lightCaption then
+				cap.Font = FONT
+				TweenService:Create(cap, FAST, { TextColor3 = DIM_TEXT }):Play()
+			end
 			if enterPressed and f.onEnter then
 				f.onEnter()
 			end
@@ -981,15 +994,63 @@ function Auth.new(opts)
 	hint(kRight, 96, "your key is used up when the account is created.")
 	local kBtn = makeButton(kRight, 179, "register")
 
-	-- LOGIN page
-	local lLeft = column(loginPage, 0)
-	local lRight = column(loginPage, 1)
-	heading(lLeft, "account")
-	heading(lRight, "login")
-	local lUser = makeField(lLeft, 30, "username", "type here", false)
-	local lPass = makeField(lLeft, 96, "password", "type here", true, true)
-	hint(lRight, 30, "log in with the account you made with your key. the first login locks it to this device.")
-	local lBtn = makeButton(lRight, 113, "log in")
+	-- LOGIN page: one "credentials" panel (username, password, remember me, login)
+	local lUser, lPass, lBtn
+	local rememberState = { on = true }
+	do
+		local panel = new("Frame", {
+			Name = "Credentials",
+			Size = UDim2.new(1, 0, 0, 212),
+			BackgroundTransparency = 1,
+			BorderSizePixel = 0,
+		}, loginPage)
+		stroke(panel, BORDER, 1, 0)
+		local inner = new("Frame", {
+			Position = UDim2.fromOffset(12, 0),
+			Size = UDim2.new(1, -24, 1, 0),
+			BackgroundTransparency = 1,
+			BorderSizePixel = 0,
+		}, panel)
+		label(inner, "credentials", UDim2.fromOffset(0, 9), UDim2.new(1, 0, 0, 18), FONT_BOLD, TEXT_SIZE, TEXT_COLOR)
+		lUser = makeField(inner, 34, "username", "type here", false, false, true)
+		lPass = makeField(inner, 90, "password", "type here", true, true, true)
+
+		local row = new("TextButton", {
+			Position = UDim2.fromOffset(0, 148),
+			Size = UDim2.fromOffset(130, 18),
+			BackgroundTransparency = 1,
+			BorderSizePixel = 0,
+			AutoButtonColor = false,
+			Text = "",
+		}, inner)
+		local box = new("Frame", {
+			Position = UDim2.fromOffset(0, 2),
+			Size = UDim2.fromOffset(14, 14),
+			BackgroundColor3 = ACCENT,
+			BorderSizePixel = 0,
+		}, row)
+		local boxStroke = stroke(box, ACCENT, 1, 0)
+		local rowText = label(row, "remember me", UDim2.fromOffset(22, 0), UDim2.new(1, -22, 1, 0),
+			FONT, SMALL_SIZE, TEXT_COLOR)
+
+		local function paintRemember()
+			if rememberState.on then
+				box.BackgroundColor3 = ACCENT
+				boxStroke.Color = ACCENT
+				rowText.TextColor3 = TEXT_COLOR
+			else
+				box.BackgroundColor3 = WELL
+				boxStroke.Color = BORDER_HI
+				rowText.TextColor3 = DIM_TEXT
+			end
+		end
+		row.Activated:Connect(function()
+			rememberState.on = not rememberState.on
+			paintRemember()
+		end)
+
+		lBtn = makeButton(inner, 174, "login")
+	end
 
 	-- WELCOME page: the remembered account (read only) + continue / log out
 	local wLeft = column(welcomePage, 0)
@@ -1329,13 +1390,13 @@ function Auth.new(opts)
 			return
 		end
 		setStatus("")
-		setBusy(true, lBtn, "log in", "logging in...")
+		setBusy(true, lBtn, "login", "logging in...")
 		task.spawn(function()
 			local res = post("login", { username = user, password = pass, hwid = hwid })
 			if not alive then
 				return
 			end
-			setBusy(false, lBtn, "log in", "logging in...")
+			setBusy(false, lBtn, "login", "logging in...")
 			if res.ok and type(res.token) == "string" and res.token ~= "" then
 				local session = {
 					token = res.token,
@@ -1346,7 +1407,11 @@ function Auth.new(opts)
 					lifetime = lifetimeOf(res),
 					hwid = hwid,
 				}
-				saveSession(session)
+				if rememberState.on then
+					saveSession(session)
+				else
+					clearSession()
+				end
 				setStatus("Welcome, " .. tostring(session.username) .. "!", true)
 				finish(session, 0.6)
 			else
