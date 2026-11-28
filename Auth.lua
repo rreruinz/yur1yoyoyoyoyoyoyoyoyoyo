@@ -114,8 +114,9 @@ function Auth.new(opts)
 	local GOOD       = Color3.fromRGB(110, 200, 140)
 	local BAD        = Color3.fromRGB(214, 90, 90)
 	local ACCENT     = Color3.fromRGB(196, 92, 92)    -- "yur" in the title, top line, selected tab, focus ring
-	local TAB_GRAD_TOP    = Color3.fromRGB(236, 150, 150) -- selected tab gradient, light red at the top
-	local TAB_GRAD_BOTTOM = Color3.fromRGB(176, 84, 84)   -- selected tab gradient, deeper red at the bottom
+	local TAB_GRAD_TOP    = Color3.fromRGB(150, 66, 66)   -- selected tab gradient, deeper red at the top
+	local TAB_GRAD_BOTTOM = Color3.fromRGB(240, 160, 160) -- selected tab gradient, lighter red at the bottom
+	local TAB_STRIP       = Color3.fromRGB(16, 16, 16)    -- the dark backing strip behind the tabs
 
 	local FONT       = Enum.Font.SourceSansSemibold
 	local FONT_BOLD  = Enum.Font.SourceSansBold
@@ -386,7 +387,9 @@ function Auth.new(opts)
 	local WIN_W = 440
 	local WIN_H = 320
 	local HEAD_H = 28
-	local TAB_H = 26
+	local TAB_H = 36
+	local TAB_INSET = 5 -- space around the tabs inside the strip
+	local TAB_GAP = 6   -- space between the two tabs
 	local FOOT_H = 26
 	local PAD = 14
 	local TOP_GAP = 14
@@ -497,39 +500,53 @@ function Auth.new(opts)
 		ZIndex = 3,
 	}, header)
 
-	-- two tabs: login | register. The selected one gets a light red gradient and a red line on top.
+	-- two tabs: login | register, sitting in a darker strip with space around and between them.
+	-- The selected one gets a red gradient that gets lighter the further down it goes.
 	local tabs = new("Frame", {
 		Name = "Tabs",
 		Position = UDim2.fromOffset(0, HEAD_H),
 		Size = UDim2.new(1, 0, 0, TAB_H),
-		BackgroundColor3 = TAB_OFF,
+		BackgroundColor3 = TAB_STRIP,
 		BorderSizePixel = 0,
 		ZIndex = 2,
 	}, window)
+	new("Frame", {
+		Position = UDim2.new(0, 0, 1, -1),
+		Size = UDim2.new(1, 0, 0, 1),
+		BackgroundColor3 = BORDER,
+		BorderSizePixel = 0,
+		ZIndex = 3,
+	}, tabs)
 
 	-- The gradient sits on a frame BEHIND the text button (a UIGradient on a text button would
-	-- tint the text too). Returns the button, the red top line and the gradient fill.
-	local function makeTab(xScale, text)
+	-- tint the text too). Returns the button, the fill, its gradient and its border.
+	local function makeTab(side, text)
+		local pos = UDim2.fromOffset(TAB_INSET, TAB_INSET)
+		if side == 1 then
+			pos = UDim2.new(0.5, TAB_GAP / 2, 0, TAB_INSET)
+		end
+		local size = UDim2.new(0.5, -(TAB_INSET + TAB_GAP / 2), 1, -(TAB_INSET * 2))
 		local fill = new("Frame", {
 			Name = "TabFill",
-			Position = UDim2.fromScale(xScale, 0),
-			Size = UDim2.fromScale(0.5, 1),
-			BackgroundColor3 = Color3.new(1, 1, 1),
-			BackgroundTransparency = 1,
+			Position = pos,
+			Size = size,
+			BackgroundColor3 = TAB_OFF,
 			BorderSizePixel = 0,
 			ZIndex = 3,
 		}, tabs)
-		new("UIGradient", {
+		local grad = new("UIGradient", {
 			Rotation = 90,
+			Enabled = false,
 			Color = ColorSequence.new({
 				ColorSequenceKeypoint.new(0, TAB_GRAD_TOP),
 				ColorSequenceKeypoint.new(1, TAB_GRAD_BOTTOM),
 			}),
 		}, fill)
+		local st = stroke(fill, BORDER, 1, 0)
 		local b = new("TextButton", {
 			AutoButtonColor = false,
-			Position = UDim2.fromScale(xScale, 0),
-			Size = UDim2.fromScale(0.5, 1),
+			Position = pos,
+			Size = size,
 			BackgroundTransparency = 1,
 			BorderSizePixel = 0,
 			Font = FONT,
@@ -538,24 +555,10 @@ function Auth.new(opts)
 			TextColor3 = DIM_TEXT,
 			ZIndex = 4,
 		}, tabs)
-		local bar = new("Frame", {
-			Size = UDim2.new(1, 0, 0, 2),
-			BackgroundColor3 = ACCENT,
-			BorderSizePixel = 0,
-			Visible = false,
-			ZIndex = 5,
-		}, b)
-		return b, bar, fill
+		return b, fill, grad, st
 	end
-	local tabLogin, barLogin, fillLogin = makeTab(0, "login")
-	local tabKey, barKey, fillKey = makeTab(0.5, "register")
-	new("Frame", {
-		Position = UDim2.new(0.5, 0, 0, 0),
-		Size = UDim2.new(0, 1, 1, 0),
-		BackgroundColor3 = BORDER,
-		BorderSizePixel = 0,
-		ZIndex = 6,
-	}, tabs)
+	local tabLogin, fillLogin, gradLogin, strokeLogin = makeTab(0, "login")
+	local tabKey, fillKey, gradKey, strokeKey = makeTab(1, "register")
 
 	local content = new("Frame", {
 		Name = "Content",
@@ -1252,19 +1255,23 @@ function Auth.new(opts)
 		lPass.box:CaptureFocus()
 	end
 
-	-- the selected tab: light red gradient fill + white text + red line on top. The other one: flat dark, dim text.
+	-- the selected tab: red gradient (lighter going down) + white text. The other one: flat dark, dim text.
 	local function paintTabs()
 		local isKey = (page == "key")
-		TweenService:Create(fillKey, FAST, { BackgroundTransparency = isKey and 0 or 1 }):Play()
-		TweenService:Create(fillLogin, FAST, { BackgroundTransparency = isKey and 1 or 0 }):Play()
+		fillKey.BackgroundColor3 = isKey and Color3.new(1, 1, 1) or TAB_OFF
+		fillLogin.BackgroundColor3 = isKey and TAB_OFF or Color3.new(1, 1, 1)
+		gradKey.Enabled = isKey
+		gradLogin.Enabled = not isKey
+		TweenService:Create(strokeKey, FAST, { Color = isKey and ACCENT or BORDER }):Play()
+		TweenService:Create(strokeLogin, FAST, { Color = isKey and BORDER or ACCENT }):Play()
 		TweenService:Create(tabKey, FAST, {
 			TextColor3 = isKey and Color3.new(1, 1, 1) or DIM_TEXT,
 		}):Play()
 		TweenService:Create(tabLogin, FAST, {
 			TextColor3 = isKey and DIM_TEXT or Color3.new(1, 1, 1),
 		}):Play()
-		barKey.Visible = isKey
-		barLogin.Visible = not isKey
+		tabKey.Font = isKey and FONT_BOLD or FONT
+		tabLogin.Font = isKey and FONT or FONT_BOLD
 	end
 
 	-- the welcome page has no tabs, so its window is one tab shorter
