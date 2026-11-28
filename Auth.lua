@@ -99,8 +99,10 @@ function Auth.new(opts)
 	local HEAD_BG    = Color3.fromRGB(30, 30, 30)     -- title strip and footer
 	local TAB_OFF    = Color3.fromRGB(34, 34, 34)     -- the tab that is not selected
 	local WELL       = Color3.fromRGB(14, 14, 14)     -- fields
-	local BTN_BG     = Color3.fromRGB(32, 32, 32)
-	local BTN_HOVER  = Color3.fromRGB(42, 42, 42)
+	local BTN_TOP    = Color3.fromRGB(68, 68, 72)     -- button gradient, top
+	local BTN_BOTTOM = Color3.fromRGB(30, 30, 32)     -- button gradient, bottom
+	local BTN_BG     = Color3.fromRGB(214, 214, 214)  -- multiplies the gradient: a little darker at rest
+	local BTN_HOVER  = Color3.fromRGB(255, 255, 255)  -- full brightness on hover
 	local BORDER     = Color3.fromRGB(54, 54, 54)
 	local BORDER_HI  = Color3.fromRGB(88, 88, 88)     -- field border on hover
 	local TEXT_COLOR = Color3.fromRGB(236, 236, 238)
@@ -790,6 +792,36 @@ function Auth.new(opts)
 		return l
 	end
 
+	-- a bordered group box with a title; returns the frame inside it (12px from the left and right edge)
+	-- side: nil = full width, 0 = left half, 1 = right half
+	local PANEL_H = 212
+	local function makePanel(parent, side, title)
+		local pos = UDim2.fromOffset(0, 0)
+		local size = UDim2.new(1, 0, 0, PANEL_H)
+		if side == 0 then
+			size = UDim2.new(0.5, -7, 0, PANEL_H)
+		elseif side == 1 then
+			pos = UDim2.new(0.5, 7, 0, 0)
+			size = UDim2.new(0.5, -7, 0, PANEL_H)
+		end
+		local panel = new("Frame", {
+			Name = "Panel",
+			Position = pos,
+			Size = size,
+			BackgroundTransparency = 1,
+			BorderSizePixel = 0,
+		}, parent)
+		stroke(panel, BORDER, 1, 0)
+		local inner = new("Frame", {
+			Position = UDim2.fromOffset(12, 0),
+			Size = UDim2.new(1, -24, 1, 0),
+			BackgroundTransparency = 1,
+			BorderSizePixel = 0,
+		}, panel)
+		label(inner, title, UDim2.fromOffset(0, 9), UDim2.new(1, 0, 0, 18), FONT_BOLD, TEXT_SIZE, TEXT_COLOR)
+		return inner
+	end
+
 	-- a labelled text field. masked = shows * instead of the text (the real text is kept in f.real)
 	-- eye = a show / hide switch on the right of a masked field
 	-- lightCaption = the caption is dim and turns white and bold while the field has focus
@@ -950,26 +982,47 @@ function Auth.new(opts)
 		return val, box
 	end
 
-	-- a full column width button: dark, thin border, the border turns red on hover
+	-- a full width button with a vertical gradient and a thin border; the border turns red on hover.
+	-- The gradient sits on a frame behind the text button, so the text colour is not touched by it.
 	local function makeButton(parent, y, text)
-		local b = new("TextButton", {
-			AutoButtonColor = false,
+		local holder = new("Frame", {
 			Position = UDim2.fromOffset(0, y),
 			Size = UDim2.new(1, 0, 0, FIELD_H),
+			BackgroundTransparency = 1,
+			BorderSizePixel = 0,
+		}, parent)
+		local fill = new("Frame", {
+			Name = "Fill",
+			Size = UDim2.fromScale(1, 1),
 			BackgroundColor3 = BTN_BG,
+			BorderSizePixel = 0,
+			ZIndex = 1,
+		}, holder)
+		new("UIGradient", {
+			Rotation = 90,
+			Color = ColorSequence.new({
+				ColorSequenceKeypoint.new(0, BTN_TOP),
+				ColorSequenceKeypoint.new(1, BTN_BOTTOM),
+			}),
+		}, fill)
+		local st = stroke(fill, BORDER, 1, 0)
+		local b = new("TextButton", {
+			AutoButtonColor = false,
+			Size = UDim2.fromScale(1, 1),
+			BackgroundTransparency = 1,
 			BorderSizePixel = 0,
 			Font = FONT_BOLD,
 			Text = text,
 			TextSize = SMALL_SIZE,
 			TextColor3 = TEXT_COLOR,
-		}, parent)
-		local st = stroke(b, BORDER, 1, 0)
+			ZIndex = 2,
+		}, holder)
 		b.MouseEnter:Connect(function()
-			TweenService:Create(b, FAST, { BackgroundColor3 = BTN_HOVER }):Play()
+			TweenService:Create(fill, FAST, { BackgroundColor3 = BTN_HOVER }):Play()
 			TweenService:Create(st, FAST, { Color = ACCENT }):Play()
 		end)
 		b.MouseLeave:Connect(function()
-			TweenService:Create(b, FAST, { BackgroundColor3 = BTN_BG }):Play()
+			TweenService:Create(fill, FAST, { BackgroundColor3 = BTN_BG }):Play()
 			TweenService:Create(st, FAST, { Color = BORDER }):Play()
 		end)
 		return b
@@ -982,36 +1035,21 @@ function Auth.new(opts)
 	local loginPage = newPage("LoginPage", false)
 	local welcomePage = newPage("WelcomePage", false)
 
-	-- REGISTER page: account on the left, the license key and the button on the right
-	local kLeft = column(keyPage, 0)
-	local kRight = column(keyPage, 1)
-	heading(kLeft, "account")
-	heading(kRight, "license")
-	local kUser = makeField(kLeft, 30, "username", "type here", false)
-	local kPass = makeField(kLeft, 96, "password", "type here", true, true)
-	local kConfirm = makeField(kLeft, 162, "confirm password", "type here", true, false)
-	local kKey = makeField(kRight, 30, "license key", "Y1-XXXX-XXXX-XXXX", false)
-	hint(kRight, 96, "your key is used up when the account is created.")
-	local kBtn = makeButton(kRight, 179, "register")
+	-- REGISTER page: an "account" panel on the left, a "license" panel (key + button) on the right
+	local kLeft = makePanel(keyPage, 0, "account")
+	local kRight = makePanel(keyPage, 1, "license")
+	local kUser = makeField(kLeft, 34, "username", "type here", false)
+	local kPass = makeField(kLeft, 90, "password", "type here", true, true)
+	local kConfirm = makeField(kLeft, 146, "confirm password", "type here", true, false)
+	local kKey = makeField(kRight, 34, "license key", "Y1-XXXX-XXXX-XXXX", false)
+	hint(kRight, 90, "your key is used up when the account is created.")
+	local kBtn = makeButton(kRight, 163, "register")
 
 	-- LOGIN page: one "credentials" panel (username, password, remember me, login)
 	local lUser, lPass, lBtn
 	local rememberState = { on = true }
 	do
-		local panel = new("Frame", {
-			Name = "Credentials",
-			Size = UDim2.new(1, 0, 0, 212),
-			BackgroundTransparency = 1,
-			BorderSizePixel = 0,
-		}, loginPage)
-		stroke(panel, BORDER, 1, 0)
-		local inner = new("Frame", {
-			Position = UDim2.fromOffset(12, 0),
-			Size = UDim2.new(1, -24, 1, 0),
-			BackgroundTransparency = 1,
-			BorderSizePixel = 0,
-		}, panel)
-		label(inner, "credentials", UDim2.fromOffset(0, 9), UDim2.new(1, 0, 0, 18), FONT_BOLD, TEXT_SIZE, TEXT_COLOR)
+		local inner = makePanel(loginPage, nil, "credentials")
 		lUser = makeField(inner, 34, "username", "type here", false, false, true)
 		lPass = makeField(inner, 90, "password", "type here", true, true, true)
 
@@ -1030,10 +1068,34 @@ function Auth.new(opts)
 			BorderSizePixel = 0,
 		}, row)
 		local boxStroke = stroke(box, ACCENT, 1, 0)
+
+		-- the check mark: a short and a long arm, drawn with two turned bars
+		local mark = new("Frame", {
+			Size = UDim2.fromScale(1, 1),
+			BackgroundTransparency = 1,
+			BorderSizePixel = 0,
+		}, box)
+		new("Frame", {
+			AnchorPoint = Vector2.new(0.5, 0.5),
+			Position = UDim2.fromOffset(4.75, 8.75),
+			Size = UDim2.fromOffset(4, 2),
+			Rotation = 45,
+			BackgroundColor3 = Color3.new(1, 1, 1),
+			BorderSizePixel = 0,
+		}, mark)
+		new("Frame", {
+			AnchorPoint = Vector2.new(0.5, 0.5),
+			Position = UDim2.fromOffset(8.5, 7.25),
+			Size = UDim2.fromOffset(7, 2),
+			Rotation = -48,
+			BackgroundColor3 = Color3.new(1, 1, 1),
+			BorderSizePixel = 0,
+		}, mark)
 		local rowText = label(row, "remember me", UDim2.fromOffset(22, 0), UDim2.new(1, -22, 1, 0),
 			FONT, SMALL_SIZE, TEXT_COLOR)
 
 		local function paintRemember()
+			mark.Visible = rememberState.on
 			if rememberState.on then
 				box.BackgroundColor3 = ACCENT
 				boxStroke.Color = ACCENT
