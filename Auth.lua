@@ -72,6 +72,7 @@ function Auth.new(opts)
 
 	local Players = game:GetService("Players")
 	local TweenService = game:GetService("TweenService")
+	local UserInputService = game:GetService("UserInputService")
 	local HttpService = game:GetService("HttpService")
 	local player = Players.LocalPlayer
 	local playerGui = player:WaitForChild("PlayerGui")
@@ -375,13 +376,13 @@ function Auth.new(opts)
 	-- WINDOW
 	---------------------------------------------------------------------
 	local WIN_W = 440
-	local WIN_H = 272
+	local WIN_H = 320
 	local HEAD_H = 28
 	local TAB_H = 26
 	local FOOT_H = 26
 	local PAD = 14
-	local TOP_GAP = 12
-	local FIELD_H = 26
+	local TOP_GAP = 14
+	local FIELD_H = 30
 
 	local gui = new("ScreenGui", {
 		Name = guiName,
@@ -599,6 +600,155 @@ function Auth.new(opts)
 			end
 		end
 	end
+
+	---------------------------------------------------------------------
+	-- DRAGGING (hold the title strip: while it moves the window turns into a blank page with the logo)
+	---------------------------------------------------------------------
+	local veil = new("Frame", {
+		Name = "Veil",
+		Size = UDim2.fromScale(1, 1),
+		BackgroundColor3 = BG,
+		BackgroundTransparency = 1,
+		BorderSizePixel = 0,
+		Active = true,
+		Visible = false,
+		ZIndex = 15,
+	}, window)
+
+	local veilLogo = new("Frame", {
+		Name = "Logo",
+		AnchorPoint = Vector2.new(0.5, 0.5),
+		Position = UDim2.fromScale(0.5, 0.5),
+		Size = UDim2.fromOffset(0, 90),
+		AutomaticSize = Enum.AutomaticSize.X,
+		BackgroundTransparency = 1,
+		ZIndex = 16,
+	}, veil)
+	new("UIListLayout", {
+		FillDirection = Enum.FillDirection.Horizontal,
+		HorizontalAlignment = Enum.HorizontalAlignment.Center,
+		VerticalAlignment = Enum.VerticalAlignment.Center,
+		SortOrder = Enum.SortOrder.LayoutOrder,
+	}, veilLogo)
+	local veilScale = new("UIScale", { Scale = 0.8 }, veilLogo)
+
+	local function logoPart(text, order, color)
+		return new("TextLabel", {
+			LayoutOrder = order,
+			BackgroundTransparency = 1,
+			Size = UDim2.fromOffset(0, 90),
+			AutomaticSize = Enum.AutomaticSize.X,
+			Font = Enum.Font.GothamBlack,
+			Text = text,
+			TextSize = 76,
+			TextColor3 = color,
+			TextTransparency = 1,
+			ZIndex = 16,
+		}, veilLogo)
+	end
+	local logoFirst = logoPart(string.sub(title, 1, 1), 1, ACCENT)
+	local logoLast = logoPart(string.sub(title, -1), 2, Color3.new(1, 1, 1))
+	new("UIGradient", {
+		Rotation = 90,
+		Color = ColorSequence.new({
+			ColorSequenceKeypoint.new(0, Color3.fromRGB(250, 250, 255)),
+			ColorSequenceKeypoint.new(1, Color3.fromRGB(128, 128, 138)),
+		}),
+	}, logoLast)
+
+	local VEIL_IN = TweenInfo.new(0.16, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
+	local VEIL_OUT = TweenInfo.new(0.22, Enum.EasingStyle.Quad, Enum.EasingDirection.In)
+	local LOGO_OUT = TweenInfo.new(0.14, Enum.EasingStyle.Quad, Enum.EasingDirection.In)
+
+	local dragging = false
+	local veilToken = 0
+	local dragMove = nil
+	local dragEnd = nil
+
+	-- on = the page goes blank and the logo pops in; off = everything comes back
+	local function setVeil(on)
+		veilToken = veilToken + 1
+		local mine = veilToken
+		if on then
+			veil.Visible = true
+			TweenService:Create(veil, VEIL_IN, { BackgroundTransparency = 0 }):Play()
+			TweenService:Create(logoFirst, VEIL_IN, { TextTransparency = 0 }):Play()
+			TweenService:Create(logoLast, VEIL_IN, { TextTransparency = 0 }):Play()
+			TweenService:Create(veilScale, POP, { Scale = 1 }):Play()
+			TweenService:Create(windowScale, SMOOTH, { Scale = fitScale * 0.975 }):Play()
+		else
+			TweenService:Create(veil, VEIL_OUT, { BackgroundTransparency = 1 }):Play()
+			TweenService:Create(logoFirst, LOGO_OUT, { TextTransparency = 1 }):Play()
+			TweenService:Create(logoLast, LOGO_OUT, { TextTransparency = 1 }):Play()
+			TweenService:Create(veilScale, VEIL_OUT, { Scale = 0.85 }):Play()
+			TweenService:Create(windowScale, POP, { Scale = fitScale }):Play()
+			task.delay(VEIL_OUT.Time + 0.03, function()
+				if alive and mine == veilToken then
+					veil.Visible = false
+				end
+			end)
+		end
+	end
+
+	local function stopDrag()
+		if dragMove then
+			dragMove:Disconnect()
+			dragMove = nil
+		end
+		if dragEnd then
+			dragEnd:Disconnect()
+			dragEnd = nil
+		end
+		if dragging then
+			dragging = false
+			if alive and not finished then
+				setVeil(false)
+			end
+		end
+	end
+
+	local function startDrag(input)
+		if dragging or finished or not alive then
+			return
+		end
+		dragging = true
+		local startMouse = input.Position
+		local startPos = window.Position
+		setVeil(true)
+
+		dragMove = UserInputService.InputChanged:Connect(function(change)
+			if change.UserInputType ~= Enum.UserInputType.MouseMovement
+				and change.UserInputType ~= Enum.UserInputType.Touch then
+				return
+			end
+			local cam = workspace.CurrentCamera
+			local vp = Vector2.new(1920, 1080)
+			if cam then
+				vp = cam.ViewportSize
+			end
+			local halfW = window.AbsoluteSize.X / 2
+			local halfH = window.AbsoluteSize.Y / 2
+			local cx = vp.X * startPos.X.Scale + startPos.X.Offset + (change.Position.X - startMouse.X)
+			local cy = vp.Y * startPos.Y.Scale + startPos.Y.Offset + (change.Position.Y - startMouse.Y)
+			cx = math.clamp(cx, 80 - halfW, vp.X + halfW - 80)
+			cy = math.clamp(cy, halfH, vp.Y - 40 + halfH)
+			window.Position = UDim2.new(startPos.X.Scale, cx - vp.X * startPos.X.Scale,
+				startPos.Y.Scale, cy - vp.Y * startPos.Y.Scale)
+		end)
+		dragEnd = UserInputService.InputEnded:Connect(function(done)
+			if done.UserInputType == Enum.UserInputType.MouseButton1
+				or done.UserInputType == Enum.UserInputType.Touch then
+				stopDrag()
+			end
+		end)
+	end
+
+	header.InputBegan:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1
+			or input.UserInputType == Enum.UserInputType.Touch then
+			startDrag(input)
+		end
+	end)
 
 	---------------------------------------------------------------------
 	-- CONTROLS
@@ -824,34 +974,34 @@ function Auth.new(opts)
 	local kRight = column(keyPage, 1)
 	heading(kLeft, "account")
 	heading(kRight, "license")
-	local kUser = makeField(kLeft, 24, "username", "type here", false)
-	local kPass = makeField(kLeft, 74, "password", "type here", true, true)
-	local kConfirm = makeField(kLeft, 124, "confirm password", "type here", true, false)
-	local kKey = makeField(kRight, 24, "license key", "Y1-XXXX-XXXX-XXXX", false)
-	hint(kRight, 74, "your key is used up when the account is created.")
-	local kBtn = makeButton(kRight, 141, "register")
+	local kUser = makeField(kLeft, 30, "username", "type here", false)
+	local kPass = makeField(kLeft, 96, "password", "type here", true, true)
+	local kConfirm = makeField(kLeft, 162, "confirm password", "type here", true, false)
+	local kKey = makeField(kRight, 30, "license key", "Y1-XXXX-XXXX-XXXX", false)
+	hint(kRight, 96, "your key is used up when the account is created.")
+	local kBtn = makeButton(kRight, 179, "register")
 
 	-- LOGIN page
 	local lLeft = column(loginPage, 0)
 	local lRight = column(loginPage, 1)
 	heading(lLeft, "account")
 	heading(lRight, "login")
-	local lUser = makeField(lLeft, 24, "username", "type here", false)
-	local lPass = makeField(lLeft, 74, "password", "type here", true, true)
-	hint(lRight, 24, "log in with the account you made with your key. the first login locks it to this device.")
-	local lBtn = makeButton(lRight, 91, "log in")
+	local lUser = makeField(lLeft, 30, "username", "type here", false)
+	local lPass = makeField(lLeft, 96, "password", "type here", true, true)
+	hint(lRight, 30, "log in with the account you made with your key. the first login locks it to this device.")
+	local lBtn = makeButton(lRight, 113, "log in")
 
 	-- WELCOME page: the remembered account (read only) + continue / log out
 	local wLeft = column(welcomePage, 0)
 	local wRight = column(welcomePage, 1)
 	heading(wLeft, "account")
 	heading(wRight, "session")
-	local infoUser = readBox(wLeft, 24, "username")
-	local infoExpires = readBox(wLeft, 74, "key expires")
-	local keyVal, keyBox = readBox(wLeft, 124, "key", 48)
-	hint(wRight, 24, "welcome back, we remembered who you are.")
-	local wContinue = makeButton(wRight, 104, "continue")
-	local wLogout = makeButton(wRight, 141, "log out")
+	local infoUser = readBox(wLeft, 30, "username")
+	local infoExpires = readBox(wLeft, 96, "key expires")
+	local keyVal, keyBox = readBox(wLeft, 162, "key", 48)
+	hint(wRight, 30, "welcome back, we remembered who you are.")
+	local wContinue = makeButton(wRight, 139, "continue")
+	local wLogout = makeButton(wRight, 179, "log out")
 
 	-- the key: shown as stars until show is pressed
 	local keyShown = false
@@ -1291,6 +1441,7 @@ function Auth.new(opts)
 			return
 		end
 		alive = false
+		stopDrag()
 		if instant then
 			gui:Destroy()
 		else
