@@ -114,8 +114,9 @@ function Auth.new(opts)
 	local GOOD       = Color3.fromRGB(110, 200, 140)
 	local BAD        = Color3.fromRGB(214, 90, 90)
 	local ACCENT     = Color3.fromRGB(196, 92, 92)    -- "yur" in the title, top line, selected tab, focus ring
-	local TAB_GRAD_TOP    = Color3.fromRGB(150, 66, 66)   -- selected tab gradient, deeper red at the top
-	local TAB_GRAD_BOTTOM = Color3.fromRGB(240, 160, 160) -- selected tab gradient, lighter red at the bottom
+	local TAB_RED         = Color3.fromRGB(214, 104, 104) -- selected tab colour (fades out toward the bottom)
+	local TAB_FADE_TOP    = 0.3  -- see-through amount at the top of the selected tab (0 = solid)
+	local TAB_FADE_BOTTOM = 1    -- see-through amount at the bottom (1 = fully blended into the strip)
 	local TAB_STRIP       = Color3.fromRGB(16, 16, 16)    -- the dark backing strip behind the tabs
 
 	local FONT       = Enum.Font.SourceSansSemibold
@@ -501,7 +502,7 @@ function Auth.new(opts)
 	}, header)
 
 	-- two tabs: login | register, sitting in a darker strip with space around and between them.
-	-- The selected one gets a red gradient that gets lighter the further down it goes.
+	-- The selected one is red at the top and fades into the strip going down.
 	local tabs = new("Frame", {
 		Name = "Tabs",
 		Position = UDim2.fromOffset(0, HEAD_H),
@@ -537,9 +538,9 @@ function Auth.new(opts)
 		local grad = new("UIGradient", {
 			Rotation = 90,
 			Enabled = false,
-			Color = ColorSequence.new({
-				ColorSequenceKeypoint.new(0, TAB_GRAD_TOP),
-				ColorSequenceKeypoint.new(1, TAB_GRAD_BOTTOM),
+			Transparency = NumberSequence.new({
+				NumberSequenceKeypoint.new(0, TAB_FADE_TOP),
+				NumberSequenceKeypoint.new(1, TAB_FADE_BOTTOM),
 			}),
 		}, fill)
 		local st = stroke(fill, BORDER, 1, 0)
@@ -1255,15 +1256,15 @@ function Auth.new(opts)
 		lPass.box:CaptureFocus()
 	end
 
-	-- the selected tab: red gradient (lighter going down) + white text. The other one: flat dark, dim text.
+	-- the selected tab: red that fades into the strip going down + white text. The other one: flat dark, dim text.
 	local function paintTabs()
 		local isKey = (page == "key")
-		fillKey.BackgroundColor3 = isKey and Color3.new(1, 1, 1) or TAB_OFF
-		fillLogin.BackgroundColor3 = isKey and TAB_OFF or Color3.new(1, 1, 1)
+		fillKey.BackgroundColor3 = isKey and TAB_RED or TAB_OFF
+		fillLogin.BackgroundColor3 = isKey and TAB_OFF or TAB_RED
 		gradKey.Enabled = isKey
 		gradLogin.Enabled = not isKey
-		TweenService:Create(strokeKey, FAST, { Color = isKey and ACCENT or BORDER }):Play()
-		TweenService:Create(strokeLogin, FAST, { Color = isKey and BORDER or ACCENT }):Play()
+		strokeKey.Color = BORDER
+		strokeLogin.Color = BORDER
 		TweenService:Create(tabKey, FAST, {
 			TextColor3 = isKey and Color3.new(1, 1, 1) or DIM_TEXT,
 		}):Play()
