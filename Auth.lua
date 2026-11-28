@@ -1,12 +1,13 @@
 -- Auth.lua  (key + account creation page, then login page; runs BEFORE Welcome.lua)
 -- ASCII only, conservative syntax (no += and no continue).
 --
--- One centered card: the logo on top, a two-tab switch (Create account | Log in) and the form.
+-- One small square window: a title strip (yur1 / date on the left, the account name on the right), a two-tab
+-- switch (login | register) and two columns of fields.
 -- Three pages in one window:
---   KEY page      Key (full width), then Username + Password side by side -> "Create account"
+--   REGISTER page account (username, password, confirm password) on the left, the license key on the right -> "register"
 --                 The server checks the key (it must exist, be unused and not revoked), makes the account
 --                 and marks the key as used. Then the window goes to the LOGIN page.
---   LOGIN page    Username + Password side by side -> "Log in"
+--   LOGIN page    Username + Password -> "log in"
 --                 The server checks the password and the HWID. The first time an account logs in, the
 --                 HWID of that device is saved on the account; from then on only that device can log in.
 --   WELCOME page  Shown on load when this device already has a saved session (small, compact window).
@@ -37,7 +38,7 @@
 --
 --   local auth = Auth.new({
 --       Name = "Y1Auth",
---       Title = "yur1",                                      -- last character is drawn in white, the rest in red
+--       Title = "yur1",                                      -- shown in the title strip, last character in white, the rest in red
 --       ApiUrl = "https://xxxx.supabase.co/functions/v1/",   -- must end with a slash
 --       SessionFile = "Y1Auth_session.json",                 -- optional, where the session is remembered
 --       Secret = "change-this-to-your-own-random-text",      -- optional, used to sign the session file
@@ -91,23 +92,26 @@ function Auth.new(opts)
 	local current = nil -- the remembered session shown on the welcome page
 
 	---------------------------------------------------------------------
-	-- THEME
+	-- THEME (flat and square, small lowercase text, red accent)
 	---------------------------------------------------------------------
-	local BG         = Color3.fromRGB(35, 35, 35)     -- window background (flat, no gradient)
-	local BLACK      = Color3.fromRGB(10, 10, 11)     -- dark text on the light button
-	local WELL       = Color3.fromRGB(28, 28, 28)     -- recessed surfaces: fields + tab bar + info card
-	local PILL       = Color3.fromRGB(54, 54, 56)     -- the sliding tab pill
+	local BG         = Color3.fromRGB(22, 22, 22)     -- window body
+	local HEAD_BG    = Color3.fromRGB(30, 30, 30)     -- title strip and footer
+	local TAB_OFF    = Color3.fromRGB(34, 34, 34)     -- the tab that is not selected
+	local WELL       = Color3.fromRGB(14, 14, 14)     -- fields
+	local BTN_BG     = Color3.fromRGB(32, 32, 32)
+	local BTN_HOVER  = Color3.fromRGB(42, 42, 42)
 	local BORDER     = Color3.fromRGB(54, 54, 54)
-	local BORDER_HI  = Color3.fromRGB(78, 78, 80)     -- field border on hover
-	local ICON       = Color3.fromRGB(176, 176, 182)
-	local TEXT_COLOR = Color3.fromRGB(232, 232, 236)
-	local DIM_TEXT   = Color3.fromRGB(122, 122, 128)
-	local JOIN_BG    = Color3.fromRGB(232, 232, 236)
+	local BORDER_HI  = Color3.fromRGB(88, 88, 88)     -- field border on hover
+	local TEXT_COLOR = Color3.fromRGB(236, 236, 238)
+	local DIM_TEXT   = Color3.fromRGB(128, 128, 132)
 	local GOOD       = Color3.fromRGB(110, 200, 140)
 	local BAD        = Color3.fromRGB(214, 90, 90)
-	local CALM_RED   = Color3.fromRGB(196, 92, 92)    -- "yur" in the logo, focus ring
+	local ACCENT     = Color3.fromRGB(196, 92, 92)    -- "yur" in the title, top line, selected tab, focus ring
 
-	local RADIUS = 4
+	local FONT       = Enum.Font.SourceSansSemibold
+	local FONT_BOLD  = Enum.Font.SourceSansBold
+	local TEXT_SIZE  = 15
+	local SMALL_SIZE = 14
 
 	local FAST = TweenInfo.new(0.12, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
 	local SMOOTH = TweenInfo.new(0.35, Enum.EasingStyle.Quint, Enum.EasingDirection.Out)
@@ -124,13 +128,6 @@ function Auth.new(opts)
 		end
 		o.Parent = parent
 		return o
-	end
-
-	local function corner(obj, r)
-		local c = Instance.new("UICorner")
-		c.CornerRadius = UDim.new(0, r or RADIUS)
-		c.Parent = obj
-		return c
 	end
 
 	local function stroke(obj, color, thickness, transparency)
@@ -156,6 +153,13 @@ function Auth.new(opts)
 		l.TextTruncate = Enum.TextTruncate.AtEnd
 		l.Parent = parent
 		return l
+	end
+
+	local function escape(s)
+		s = string.gsub(s, "&", "&amp;")
+		s = string.gsub(s, "<", "&lt;")
+		s = string.gsub(s, ">", "&gt;")
+		return s
 	end
 
 	---------------------------------------------------------------------
@@ -370,12 +374,14 @@ function Auth.new(opts)
 	---------------------------------------------------------------------
 	-- WINDOW
 	---------------------------------------------------------------------
-	local WIN_W = 520
-	local WIN_H = 430
-	local SMALL_W = 400 -- the welcome page uses a smaller window
-	local SMALL_H = 290
-	local SIDE = 44
-	local HEAD_H = 118 -- logo + subtitle area on top
+	local WIN_W = 440
+	local WIN_H = 272
+	local HEAD_H = 28
+	local TAB_H = 26
+	local FOOT_H = 26
+	local PAD = 14
+	local TOP_GAP = 12
+	local FIELD_H = 26
 
 	local gui = new("ScreenGui", {
 		Name = guiName,
@@ -404,7 +410,6 @@ function Auth.new(opts)
 		BorderSizePixel = 0,
 		GroupTransparency = 1,
 	}, gui)
-	corner(window, 8)
 	local windowScale = new("UIScale", { Scale = fitScale * 0.92 }, window)
 
 	do
@@ -416,8 +421,14 @@ function Auth.new(opts)
 			BorderSizePixel = 0,
 			ZIndex = 20,
 		}, window)
-		corner(outline, 7)
 		stroke(outline, BORDER, 1, 0)
+		new("Frame", {
+			Name = "AccentLine",
+			Size = UDim2.new(1, 0, 0, 2),
+			BackgroundColor3 = ACCENT,
+			BorderSizePixel = 0,
+			ZIndex = 21,
+		}, window)
 	end
 
 	local function setWinSize(w, h, animate)
@@ -429,113 +440,131 @@ function Auth.new(opts)
 		end
 	end
 
-	-- LOGO: "yur" in a calm red, the last character (the 1) keeps the white gradient
-	local titleHead = string.sub(title, 1, -2)
-	local titleTail = string.sub(title, -1)
-
-	local titleRow = new("Frame", {
-		Name = "Logo",
-		AnchorPoint = Vector2.new(0.5, 0),
-		Position = UDim2.new(0.5, 0, 0, 28),
-		Size = UDim2.fromOffset(0, 52),
-		AutomaticSize = Enum.AutomaticSize.X,
-		BackgroundTransparency = 1,
-		ZIndex = 3,
-	}, window)
-	new("UIListLayout", {
-		FillDirection = Enum.FillDirection.Horizontal,
-		HorizontalAlignment = Enum.HorizontalAlignment.Center,
-		VerticalAlignment = Enum.VerticalAlignment.Center,
-		SortOrder = Enum.SortOrder.LayoutOrder,
-	}, titleRow)
-
-	local function logoPart(text, order, color)
-		return new("TextLabel", {
-			LayoutOrder = order,
-			BackgroundTransparency = 1,
-			Size = UDim2.fromOffset(0, 52),
-			AutomaticSize = Enum.AutomaticSize.X,
-			Font = Enum.Font.GothamBlack,
-			Text = text,
-			TextSize = 46,
-			TextColor3 = color,
-			TextYAlignment = Enum.TextYAlignment.Center,
-			ZIndex = 3,
-		}, titleRow)
-	end
-
-	logoPart(titleHead, 1, CALM_RED)
-	local oneLabel = logoPart(titleTail, 2, Color3.new(1, 1, 1))
-	new("UIGradient", {
-		Rotation = 90,
-		Color = ColorSequence.new({
-			ColorSequenceKeypoint.new(0, Color3.fromRGB(250, 250, 255)),
-			ColorSequenceKeypoint.new(1, Color3.fromRGB(128, 128, 138)),
-		}),
-	}, oneLabel)
-
-	local subtitle = label(window, "", UDim2.fromOffset(SIDE, 86), UDim2.new(1, -SIDE * 2, 0, 16),
-		Enum.Font.GothamMedium, 12, DIM_TEXT, Enum.TextXAlignment.Center)
-	subtitle.ZIndex = 3
-
-	-- the form column
-	local content = new("Frame", {
-		Name = "Content",
-		Position = UDim2.fromOffset(SIDE, HEAD_H),
-		Size = UDim2.new(1, -SIDE * 2, 1, -(HEAD_H + 20)),
-		BackgroundTransparency = 1,
-	}, window)
-
-	-- two-tab switch: a pill slides between "Create account" and "Log in"
-	local tabs = new("Frame", {
-		Name = "Tabs",
-		Position = UDim2.fromOffset(0, 0),
-		Size = UDim2.new(1, 0, 0, 38),
-		BackgroundColor3 = WELL,
-		BorderSizePixel = 0,
-	}, content)
-	corner(tabs, 10)
-	stroke(tabs, BORDER, 1, 0)
-
-	local indicator = new("Frame", {
-		Position = UDim2.new(0, 3, 0, 3),
-		Size = UDim2.new(0.5, -5, 1, -6),
-		BackgroundColor3 = PILL,
+	-- title strip: "yur1 / date" on the left (yur in red, the last character in white), the account name on the right
+	local header = new("Frame", {
+		Name = "Header",
+		Size = UDim2.new(1, 0, 0, HEAD_H),
+		BackgroundColor3 = HEAD_BG,
 		BorderSizePixel = 0,
 		ZIndex = 2,
-	}, tabs)
-	corner(indicator, 8)
+	}, window)
+	new("Frame", {
+		Position = UDim2.new(0, 0, 1, -1),
+		Size = UDim2.new(1, 0, 0, 1),
+		BackgroundColor3 = BORDER,
+		BorderSizePixel = 0,
+		ZIndex = 3,
+	}, header)
+
+	local titleHead = string.sub(title, 1, -2)
+	local titleTail = string.sub(title, -1)
+	new("TextLabel", {
+		Name = "Title",
+		BackgroundTransparency = 1,
+		Position = UDim2.fromOffset(PAD, 2),
+		Size = UDim2.new(0.7, -PAD, 1, -2),
+		Font = FONT_BOLD,
+		TextSize = TEXT_SIZE,
+		TextColor3 = TEXT_COLOR,
+		TextXAlignment = Enum.TextXAlignment.Left,
+		RichText = true,
+		Text = "<font color=\"rgb(196,92,92)\">" .. escape(titleHead) .. "</font>" .. escape(titleTail)
+			.. "  /  " .. os.date("%m/%d/%Y"),
+		ZIndex = 3,
+	}, header)
+
+	local userLabel = new("TextLabel", {
+		Name = "User",
+		AnchorPoint = Vector2.new(1, 0),
+		BackgroundTransparency = 1,
+		Position = UDim2.new(1, -PAD, 0, 2),
+		Size = UDim2.new(0.3, -PAD, 1, -2),
+		Font = FONT_BOLD,
+		TextSize = TEXT_SIZE,
+		TextColor3 = TEXT_COLOR,
+		TextXAlignment = Enum.TextXAlignment.Right,
+		TextTruncate = Enum.TextTruncate.AtEnd,
+		Text = "guest",
+		ZIndex = 3,
+	}, header)
+
+	-- two tabs: login | register. The selected one takes the colour of the body and gets a red line on top.
+	local tabs = new("Frame", {
+		Name = "Tabs",
+		Position = UDim2.fromOffset(0, HEAD_H),
+		Size = UDim2.new(1, 0, 0, TAB_H),
+		BackgroundColor3 = TAB_OFF,
+		BorderSizePixel = 0,
+		ZIndex = 2,
+	}, window)
 
 	local function makeTab(xScale, text)
 		local b = new("TextButton", {
 			AutoButtonColor = false,
 			Position = UDim2.fromScale(xScale, 0),
 			Size = UDim2.fromScale(0.5, 1),
-			BackgroundTransparency = 1,
+			BackgroundColor3 = TAB_OFF,
 			BorderSizePixel = 0,
-			Font = Enum.Font.GothamMedium,
+			Font = FONT,
 			Text = text,
-			TextSize = 13,
+			TextSize = TEXT_SIZE,
 			TextColor3 = DIM_TEXT,
 			ZIndex = 3,
 		}, tabs)
-		return b
+		local bar = new("Frame", {
+			Size = UDim2.new(1, 0, 0, 2),
+			BackgroundColor3 = ACCENT,
+			BorderSizePixel = 0,
+			Visible = false,
+			ZIndex = 4,
+		}, b)
+		return b, bar
 	end
-	local tabKey = makeTab(0, "Create account")
-	local tabLogin = makeTab(0.5, "Log in")
+	local tabLogin, barLogin = makeTab(0, "login")
+	local tabKey, barKey = makeTab(0.5, "register")
+	new("Frame", {
+		Position = UDim2.new(0.5, 0, 0, 0),
+		Size = UDim2.new(0, 1, 1, 0),
+		BackgroundColor3 = BORDER,
+		BorderSizePixel = 0,
+		ZIndex = 4,
+	}, tabs)
 
-	-- the message line (errors in red, good news in green); it sits under the button of each page
+	local content = new("Frame", {
+		Name = "Content",
+		Position = UDim2.fromOffset(0, HEAD_H + TAB_H),
+		Size = UDim2.new(1, 0, 1, -(HEAD_H + TAB_H + FOOT_H)),
+		BackgroundTransparency = 1,
+		BorderSizePixel = 0,
+	}, window)
+
+	-- footer: the message line (errors in red, good news in green)
+	local foot = new("Frame", {
+		Name = "Footer",
+		Position = UDim2.new(0, 0, 1, -FOOT_H),
+		Size = UDim2.new(1, 0, 0, FOOT_H),
+		BackgroundColor3 = HEAD_BG,
+		BorderSizePixel = 0,
+		ZIndex = 2,
+	}, window)
+	new("Frame", {
+		Size = UDim2.new(1, 0, 0, 1),
+		BackgroundColor3 = BORDER,
+		BorderSizePixel = 0,
+		ZIndex = 3,
+	}, foot)
 	local statusLine = new("TextLabel", {
 		BackgroundTransparency = 1,
-		Size = UDim2.new(1, 0, 0, 32),
-		Font = Enum.Font.GothamMedium,
+		Position = UDim2.fromOffset(PAD, 1),
+		Size = UDim2.new(1, -PAD * 2, 1, -1),
+		Font = FONT,
 		Text = "",
 		TextColor3 = BAD,
-		TextSize = 12,
-		TextWrapped = true,
-		TextXAlignment = Enum.TextXAlignment.Center,
-		TextYAlignment = Enum.TextYAlignment.Top,
-	}, content)
+		TextSize = SMALL_SIZE,
+		TextXAlignment = Enum.TextXAlignment.Left,
+		TextTruncate = Enum.TextTruncate.AtEnd,
+		ZIndex = 3,
+	}, foot)
 
 	-- a quick side-to-side shake of the window when something went wrong
 	local function shake()
@@ -574,36 +603,55 @@ function Auth.new(opts)
 	---------------------------------------------------------------------
 	-- CONTROLS
 	---------------------------------------------------------------------
-	-- a labelled text field. masked = shows * instead of the text (the real text is kept in f.real)
-	-- and gets a Show / Hide switch on the right
-	-- col: nil = full width, "L" = left half, "R" = right half
-	local function makeField(parent, y, caption, placeholder, masked, col)
-		local f = { real = "", revealed = false }
-		local xs = 0
-		local xo = 0
-		local ws = 1
-		local wo = 0
-		if col == "L" then
-			xs = 0
-			xo = 0
-			ws = 0.5
-			wo = -6
-		elseif col == "R" then
-			xs = 0.5
-			xo = 6
-			ws = 0.5
-			wo = -6
+	local function newPage(name, visible)
+		return new("Frame", {
+			Name = name,
+			Position = UDim2.fromOffset(PAD, TOP_GAP),
+			Size = UDim2.new(1, -PAD * 2, 1, -TOP_GAP),
+			BackgroundTransparency = 1,
+			BorderSizePixel = 0,
+			Visible = visible,
+		}, content)
+	end
+
+	-- the two columns of a page: side 0 = left, side 1 = right
+	local function column(parent, side)
+		local pos = UDim2.new(0, 0, 0, 0)
+		if side == 1 then
+			pos = UDim2.new(0.5, 7, 0, 0)
 		end
-		local cap = label(parent, string.upper(caption), UDim2.new(xs, xo + 2, 0, y), UDim2.new(ws, wo - 4, 0, 14),
-			Enum.Font.GothamMedium, 10, DIM_TEXT)
-		cap.ZIndex = 3
+		return new("Frame", {
+			Position = pos,
+			Size = UDim2.new(0.5, -7, 1, 0),
+			BackgroundTransparency = 1,
+			BorderSizePixel = 0,
+		}, parent)
+	end
+
+	local function heading(parent, text)
+		return label(parent, text, UDim2.fromOffset(0, 0), UDim2.new(1, 0, 0, 18), FONT_BOLD, TEXT_SIZE, TEXT_COLOR)
+	end
+
+	local function hint(parent, y, text)
+		local l = label(parent, text, UDim2.fromOffset(0, y), UDim2.new(1, 0, 0, 52), FONT, SMALL_SIZE, DIM_TEXT)
+		l.TextWrapped = true
+		l.TextTruncate = Enum.TextTruncate.None
+		l.TextYAlignment = Enum.TextYAlignment.Top
+		return l
+	end
+
+	-- a labelled text field. masked = shows * instead of the text (the real text is kept in f.real)
+	-- eye = a show / hide switch on the right of a masked field
+	local function makeField(parent, y, caption, placeholder, masked, eye)
+		local f = { real = "", revealed = false }
+		local cap = label(parent, caption, UDim2.fromOffset(0, y), UDim2.new(1, 0, 0, 16), FONT, SMALL_SIZE, TEXT_COLOR)
 		local box = new("TextBox", {
-			Position = UDim2.new(xs, xo, 0, y + 16),
-			Size = UDim2.new(ws, wo, 0, 38),
+			Position = UDim2.fromOffset(0, y + 17),
+			Size = UDim2.new(1, 0, 0, FIELD_H),
 			BackgroundColor3 = WELL,
 			BorderSizePixel = 0,
-			Font = Enum.Font.GothamMedium,
-			TextSize = 13,
+			Font = FONT,
+			TextSize = SMALL_SIZE,
 			TextColor3 = TEXT_COLOR,
 			PlaceholderText = placeholder,
 			PlaceholderColor3 = DIM_TEXT,
@@ -612,12 +660,11 @@ function Auth.new(opts)
 			TextXAlignment = Enum.TextXAlignment.Left,
 			TextTruncate = Enum.TextTruncate.AtEnd,
 		}, parent)
-		local padRight = 14
-		if masked then
-			padRight = 58
+		local padRight = 8
+		if masked and eye then
+			padRight = 46
 		end
-		new("UIPadding", { PaddingLeft = UDim.new(0, 14), PaddingRight = UDim.new(0, padRight) }, box)
-		corner(box, 8)
+		new("UIPadding", { PaddingLeft = UDim.new(0, 8), PaddingRight = UDim.new(0, padRight) }, box)
 		local st = stroke(box, BORDER, 1, 0)
 		f.box = box
 
@@ -634,13 +681,11 @@ function Auth.new(opts)
 		end)
 		box.Focused:Connect(function()
 			focused = true
-			TweenService:Create(st, FAST, { Color = CALM_RED }):Play()
-			TweenService:Create(cap, FAST, { TextColor3 = ICON }):Play()
+			TweenService:Create(st, FAST, { Color = ACCENT }):Play()
 		end)
 		box.FocusLost:Connect(function(enterPressed)
 			focused = false
 			TweenService:Create(st, FAST, { Color = BORDER }):Play()
-			TweenService:Create(cap, FAST, { TextColor3 = DIM_TEXT }):Play()
 			if enterPressed and f.onEnter then
 				f.onEnter()
 			end
@@ -680,36 +725,38 @@ function Auth.new(opts)
 				end
 			end)
 
-			local eye = new("TextButton", {
-				AnchorPoint = Vector2.new(1, 0.5),
-				Position = UDim2.new(1, 50, 0.5, 0),
-				Size = UDim2.fromOffset(44, 24),
-				BackgroundTransparency = 1,
-				BorderSizePixel = 0,
-				AutoButtonColor = false,
-				Font = Enum.Font.GothamMedium,
-				Text = "Show",
-				TextSize = 11,
-				TextColor3 = DIM_TEXT,
-			}, box)
-			eye.MouseEnter:Connect(function()
-				TweenService:Create(eye, FAST, { TextColor3 = TEXT_COLOR }):Play()
-			end)
-			eye.MouseLeave:Connect(function()
-				TweenService:Create(eye, FAST, { TextColor3 = DIM_TEXT }):Play()
-			end)
-			eye.Activated:Connect(function()
-				f.revealed = not f.revealed
-				guard = true
-				if f.revealed then
-					box.Text = f.real
-					eye.Text = "Hide"
-				else
-					box.Text = string.rep("*", #f.real)
-					eye.Text = "Show"
-				end
-				guard = false
-			end)
+			if eye then
+				local toggle = new("TextButton", {
+					AnchorPoint = Vector2.new(1, 0.5),
+					Position = UDim2.new(1, 42, 0.5, 0),
+					Size = UDim2.fromOffset(38, 20),
+					BackgroundTransparency = 1,
+					BorderSizePixel = 0,
+					AutoButtonColor = false,
+					Font = FONT,
+					Text = "show",
+					TextSize = 13,
+					TextColor3 = DIM_TEXT,
+				}, box)
+				toggle.MouseEnter:Connect(function()
+					TweenService:Create(toggle, FAST, { TextColor3 = TEXT_COLOR }):Play()
+				end)
+				toggle.MouseLeave:Connect(function()
+					TweenService:Create(toggle, FAST, { TextColor3 = DIM_TEXT }):Play()
+				end)
+				toggle.Activated:Connect(function()
+					f.revealed = not f.revealed
+					guard = true
+					if f.revealed then
+						box.Text = f.real
+						toggle.Text = "hide"
+					else
+						box.Text = string.rep("*", #f.real)
+						toggle.Text = "show"
+					end
+					guard = false
+				end)
+			end
 		end
 
 		function f.get()
@@ -725,59 +772,42 @@ function Auth.new(opts)
 		return f
 	end
 
-	-- col: nil = full width, "L" = left half, "R" = right half
-	-- secondary = dark button with a border (used for "Log out")
-	-- height: optional, default 42
-	local function makeButton(parent, y, text, col, secondary, height)
-		local xs = 0
-		local xo = 0
-		local ws = 1
-		local wo = 0
-		if col == "L" then
-			ws = 0.5
-			wo = -6
-		elseif col == "R" then
-			xs = 0.5
-			xo = 6
-			ws = 0.5
-			wo = -6
-		end
-		local baseBg = JOIN_BG
-		local hoverBg = Color3.fromRGB(255, 255, 255)
-		local textC = BLACK
-		if secondary then
-			baseBg = WELL
-			hoverBg = PILL
-			textC = TEXT_COLOR
-		end
+	-- a read only box that looks like a field (used on the welcome page, nothing in it can be typed into)
+	local function readBox(parent, y, caption, rightPad)
+		label(parent, caption, UDim2.fromOffset(0, y), UDim2.new(1, 0, 0, 16), FONT, SMALL_SIZE, TEXT_COLOR)
+		local box = new("Frame", {
+			Position = UDim2.fromOffset(0, y + 17),
+			Size = UDim2.new(1, 0, 0, FIELD_H),
+			BackgroundColor3 = WELL,
+			BorderSizePixel = 0,
+		}, parent)
+		stroke(box, BORDER, 1, 0)
+		local val = label(box, "", UDim2.fromOffset(8, 0), UDim2.new(1, -(8 + (rightPad or 8)), 1, 0),
+			FONT, SMALL_SIZE, TEXT_COLOR)
+		return val, box
+	end
+
+	-- a full column width button: dark, thin border, the border turns red on hover
+	local function makeButton(parent, y, text)
 		local b = new("TextButton", {
 			AutoButtonColor = false,
-			Position = UDim2.new(xs, xo, 0, y),
-			Size = UDim2.new(ws, wo, 0, height or 42),
-			BackgroundColor3 = baseBg,
+			Position = UDim2.fromOffset(0, y),
+			Size = UDim2.new(1, 0, 0, FIELD_H),
+			BackgroundColor3 = BTN_BG,
 			BorderSizePixel = 0,
-			Font = Enum.Font.GothamBold,
+			Font = FONT_BOLD,
 			Text = text,
-			TextSize = 14,
-			TextColor3 = textC,
+			TextSize = SMALL_SIZE,
+			TextColor3 = TEXT_COLOR,
 		}, parent)
-		corner(b, 8)
-		if secondary then
-			stroke(b, BORDER, 1, 0)
-		end
-		local sc = new("UIScale", { Scale = 1 }, b)
+		local st = stroke(b, BORDER, 1, 0)
 		b.MouseEnter:Connect(function()
-			TweenService:Create(b, FAST, { BackgroundColor3 = hoverBg }):Play()
+			TweenService:Create(b, FAST, { BackgroundColor3 = BTN_HOVER }):Play()
+			TweenService:Create(st, FAST, { Color = ACCENT }):Play()
 		end)
 		b.MouseLeave:Connect(function()
-			TweenService:Create(b, FAST, { BackgroundColor3 = baseBg }):Play()
-			TweenService:Create(sc, FAST, { Scale = 1 }):Play()
-		end)
-		b.MouseButton1Down:Connect(function()
-			TweenService:Create(sc, FAST, { Scale = 0.98 }):Play()
-		end)
-		b.MouseButton1Up:Connect(function()
-			TweenService:Create(sc, FAST, { Scale = 1 }):Play()
+			TweenService:Create(b, FAST, { BackgroundColor3 = BTN_BG }):Play()
+			TweenService:Create(st, FAST, { Color = BORDER }):Play()
 		end)
 		return b
 	end
@@ -785,93 +815,58 @@ function Auth.new(opts)
 	---------------------------------------------------------------------
 	-- THE PAGES
 	---------------------------------------------------------------------
-	local FORM_Y = 58
-	local KEY_BTN_Y = 134
-	local LOGIN_BTN_Y = 80
-	local formArea = new("Frame", {
-		Name = "Form",
-		Position = UDim2.fromOffset(0, FORM_Y),
-		Size = UDim2.new(1, 0, 1, -FORM_Y),
-		BackgroundTransparency = 1,
-		BorderSizePixel = 0,
-	}, content)
-	local keyPage = new("Frame", {
-		Name = "KeyPage",
-		Size = UDim2.fromScale(1, 1),
-		BackgroundTransparency = 1,
-		BorderSizePixel = 0,
-	}, formArea)
-	local loginPage = new("Frame", {
-		Name = "LoginPage",
-		Size = UDim2.fromScale(1, 1),
-		BackgroundTransparency = 1,
-		BorderSizePixel = 0,
-		Visible = false,
-	}, formArea)
+	local keyPage = newPage("KeyPage", true)
+	local loginPage = newPage("LoginPage", false)
+	local welcomePage = newPage("WelcomePage", false)
 
-	-- KEY page: key on top, username + password side by side, create account
-	local kKey = makeField(keyPage, 0, "Key", "Y1-XXXX-XXXX-XXXX", false)
-	local kUser = makeField(keyPage, 62, "Username", "Create a username", false, "L")
-	local kPass = makeField(keyPage, 62, "Password", "Create a password", true, "R")
-	local kBtn = makeButton(keyPage, KEY_BTN_Y, "Create account")
+	-- REGISTER page: account on the left, the license key and the button on the right
+	local kLeft = column(keyPage, 0)
+	local kRight = column(keyPage, 1)
+	heading(kLeft, "account")
+	heading(kRight, "license")
+	local kUser = makeField(kLeft, 24, "username", "type here", false)
+	local kPass = makeField(kLeft, 74, "password", "type here", true, true)
+	local kConfirm = makeField(kLeft, 124, "confirm password", "type here", true, false)
+	local kKey = makeField(kRight, 24, "license key", "Y1-XXXX-XXXX-XXXX", false)
+	hint(kRight, 74, "your key is used up when the account is created.")
+	local kBtn = makeButton(kRight, 141, "register")
 
-	-- LOGIN page: username + password side by side, log in
-	local lUser = makeField(loginPage, 0, "Username", "Your username", false, "L")
-	local lPass = makeField(loginPage, 0, "Password", "Your password", true, "R")
-	local lBtn = makeButton(loginPage, LOGIN_BTN_Y, "Log in")
+	-- LOGIN page
+	local lLeft = column(loginPage, 0)
+	local lRight = column(loginPage, 1)
+	heading(lLeft, "account")
+	heading(lRight, "login")
+	local lUser = makeField(lLeft, 24, "username", "type here", false)
+	local lPass = makeField(lLeft, 74, "password", "type here", true, true)
+	hint(lRight, 24, "log in with the account you made with your key. the first login locks it to this device.")
+	local lBtn = makeButton(lRight, 91, "log in")
 
-	-- WELCOME page: the remembered account (read only info card) + Continue / Log out
-	-- these are labels, not text boxes: nothing on this page can be typed into or edited
-	local welcomePage = new("Frame", {
-		Name = "WelcomePage",
-		Position = UDim2.fromOffset(0, 0),
-		Size = UDim2.fromScale(1, 1),
-		BackgroundTransparency = 1,
-		BorderSizePixel = 0,
-		Visible = false,
-	}, content)
+	-- WELCOME page: the remembered account (read only) + continue / log out
+	local wLeft = column(welcomePage, 0)
+	local wRight = column(welcomePage, 1)
+	heading(wLeft, "account")
+	heading(wRight, "session")
+	local infoUser = readBox(wLeft, 24, "username")
+	local infoExpires = readBox(wLeft, 74, "key expires")
+	local keyVal, keyBox = readBox(wLeft, 124, "key", 48)
+	hint(wRight, 24, "welcome back, we remembered who you are.")
+	local wContinue = makeButton(wRight, 104, "continue")
+	local wLogout = makeButton(wRight, 141, "log out")
 
-	local infoCard = new("Frame", {
-		Name = "Info",
-		Size = UDim2.new(1, 0, 0, 84),
-		BackgroundColor3 = WELL,
-		BorderSizePixel = 0,
-	}, welcomePage)
-	corner(infoCard, 8)
-	stroke(infoCard, BORDER, 1, 0)
-
-	local function infoRow(y, caption)
-		local cap = label(infoCard, string.upper(caption), UDim2.fromOffset(14, y), UDim2.new(0.3, -14, 0, 22),
-			Enum.Font.GothamMedium, 10, DIM_TEXT)
-		cap.ZIndex = 3
-		local val = label(infoCard, "", UDim2.new(0.3, 0, 0, y), UDim2.new(0.7, -14, 0, 22),
-			Enum.Font.GothamMedium, 13, TEXT_COLOR, Enum.TextXAlignment.Right)
-		val.ZIndex = 3
-		return val
-	end
-	local infoUser = infoRow(8, "Username")
-	local infoExpires = infoRow(31, "Key expires")
-	-- the key: shown as stars until Show is pressed
-	local keyCap = label(infoCard, "KEY", UDim2.fromOffset(14, 54), UDim2.new(0.3, -14, 0, 22),
-		Enum.Font.GothamMedium, 10, DIM_TEXT)
-	keyCap.ZIndex = 3
-	local keyVal = label(infoCard, "", UDim2.new(0.3, 0, 0, 54), UDim2.new(0.7, -62, 0, 22),
-		Enum.Font.GothamMedium, 13, TEXT_COLOR, Enum.TextXAlignment.Right)
-	keyVal.ZIndex = 3
+	-- the key: shown as stars until show is pressed
 	local keyShown = false
 	local keyShow = new("TextButton", {
-		AnchorPoint = Vector2.new(1, 0),
-		Position = UDim2.new(1, -10, 0, 54),
-		Size = UDim2.fromOffset(44, 22),
+		AnchorPoint = Vector2.new(1, 0.5),
+		Position = UDim2.new(1, -6, 0.5, 0),
+		Size = UDim2.fromOffset(38, 20),
 		BackgroundTransparency = 1,
 		BorderSizePixel = 0,
 		AutoButtonColor = false,
-		Font = Enum.Font.GothamMedium,
-		Text = "Show",
-		TextSize = 11,
+		Font = FONT,
+		Text = "show",
+		TextSize = 13,
 		TextColor3 = DIM_TEXT,
-		ZIndex = 3,
-	}, infoCard)
+	}, keyBox)
 	keyShow.MouseEnter:Connect(function()
 		TweenService:Create(keyShow, FAST, { TextColor3 = TEXT_COLOR }):Play()
 	end)
@@ -885,17 +880,17 @@ function Auth.new(opts)
 			k = current.key
 		end
 		if type(k) ~= "string" or k == "" then
-			keyVal.Text = "Not available"
+			keyVal.Text = "not available"
 			keyShow.Visible = false
 			return
 		end
 		keyShow.Visible = true
 		if keyShown then
 			keyVal.Text = k
-			keyShow.Text = "Hide"
+			keyShow.Text = "hide"
 		else
 			keyVal.Text = string.rep("*", #k)
-			keyShow.Text = "Show"
+			keyShow.Text = "show"
 		end
 	end
 	keyShow.Activated:Connect(function()
@@ -903,28 +898,28 @@ function Auth.new(opts)
 		paintKey()
 	end)
 
-	-- the "Key expires" row. mode: "none" (unknown), "checking" (asking the server), "lifetime", "timed"
+	-- the "key expires" row. mode: "none" (unknown), "checking" (asking the server), "lifetime", "timed"
 	-- A timed key counts down live: target is the os.clock() moment it ends.
 	local expiry = { mode = "none", target = 0 }
 
 	local function paintExpiry()
 		if expiry.mode == "checking" then
-			infoExpires.Text = "Checking..."
+			infoExpires.Text = "checking..."
 			infoExpires.TextColor3 = DIM_TEXT
 		elseif expiry.mode == "lifetime" then
-			infoExpires.Text = "Lifetime"
+			infoExpires.Text = "lifetime"
 			infoExpires.TextColor3 = TEXT_COLOR
 		elseif expiry.mode == "timed" then
 			local left = expiry.target - os.clock()
 			if left <= 0 then
-				infoExpires.Text = "Expired"
+				infoExpires.Text = "expired"
 				infoExpires.TextColor3 = BAD
 			else
 				infoExpires.Text = formatLeft(left)
 				infoExpires.TextColor3 = TEXT_COLOR
 			end
 		else
-			infoExpires.Text = "Not available"
+			infoExpires.Text = "not available"
 			infoExpires.TextColor3 = DIM_TEXT
 		end
 	end
@@ -943,53 +938,55 @@ function Auth.new(opts)
 		end
 	end
 
-	local wContinue = makeButton(welcomePage, 98, "Continue", "L", false, 38)
-	local wLogout = makeButton(welcomePage, 98, "Log out", "R", true, 38)
-
 	-- Enter jumps to the next field (the last one submits, see below)
-	kKey.onEnter = function()
-		kUser.box:CaptureFocus()
-	end
 	kUser.onEnter = function()
 		kPass.box:CaptureFocus()
+	end
+	kPass.onEnter = function()
+		kConfirm.box:CaptureFocus()
+	end
+	kConfirm.onEnter = function()
+		kKey.box:CaptureFocus()
 	end
 	lUser.onEnter = function()
 		lPass.box:CaptureFocus()
 	end
 
-	local function paintTabs(animate)
+	local function paintTabs()
 		local isKey = (page == "key")
-		local pos = UDim2.new(0, 3, 0, 3)
-		if not isKey then
-			pos = UDim2.new(0.5, 2, 0, 3)
-		end
-		if animate then
-			TweenService:Create(indicator, SMOOTH, { Position = pos }):Play()
+		TweenService:Create(tabKey, FAST, {
+			BackgroundColor3 = isKey and BG or TAB_OFF,
+			TextColor3 = isKey and TEXT_COLOR or DIM_TEXT,
+		}):Play()
+		TweenService:Create(tabLogin, FAST, {
+			BackgroundColor3 = isKey and TAB_OFF or BG,
+			TextColor3 = isKey and DIM_TEXT or TEXT_COLOR,
+		}):Play()
+		barKey.Visible = isKey
+		barLogin.Visible = not isKey
+	end
+
+	-- the welcome page has no tabs, so its window is one tab shorter
+	local function layoutFor(welcome)
+		tabs.Visible = not welcome
+		if welcome then
+			content.Position = UDim2.fromOffset(0, HEAD_H)
+			content.Size = UDim2.new(1, 0, 1, -(HEAD_H + FOOT_H))
 		else
-			indicator.Position = pos
+			content.Position = UDim2.fromOffset(0, HEAD_H + TAB_H)
+			content.Size = UDim2.new(1, 0, 1, -(HEAD_H + TAB_H + FOOT_H))
 		end
-		local onC = Color3.new(1, 1, 1)
-		local offC = DIM_TEXT
-		TweenService:Create(tabKey, FAST, { TextColor3 = isKey and onC or offC }):Play()
-		TweenService:Create(tabLogin, FAST, { TextColor3 = isKey and offC or onC }):Play()
 	end
 
 	local function showPage(name, animate)
 		page = name
+		layoutFor(false)
 		setWinSize(WIN_W, WIN_H, animate)
-		tabs.Visible = true
-		formArea.Visible = true
 		welcomePage.Visible = false
 		keyPage.Visible = (name == "key")
 		loginPage.Visible = (name == "login")
-		if name == "key" then
-			subtitle.Text = "Enter your key to create your account"
-			statusLine.Position = UDim2.fromOffset(0, FORM_Y + KEY_BTN_Y + 42 + 12)
-		else
-			subtitle.Text = "Welcome back, log in to continue"
-			statusLine.Position = UDim2.fromOffset(0, FORM_Y + LOGIN_BTN_Y + 42 + 12)
-		end
-		paintTabs(animate)
+		userLabel.Text = "guest"
+		paintTabs()
 	end
 
 	-- asks the server how long the key still lasts and updates the row (and the saved file)
@@ -1046,15 +1043,13 @@ function Auth.new(opts)
 	local function showWelcome(session, animate)
 		current = session
 		page = "welcome"
-		setWinSize(SMALL_W, SMALL_H, animate)
-		tabs.Visible = false
-		formArea.Visible = false
+		layoutFor(true)
+		setWinSize(WIN_W, WIN_H - TAB_H, animate)
+		welcomePage.Visible = true
 		keyPage.Visible = false
 		loginPage.Visible = false
-		welcomePage.Visible = true
-		subtitle.Text = "Welcome back, We remembered who you are"
 		statusLine.Text = ""
-		statusLine.Position = UDim2.fromOffset(0, 142)
+		userLabel.Text = tostring(session.username)
 
 		infoUser.Text = tostring(session.username)
 		keyShown = false
@@ -1122,6 +1117,7 @@ function Auth.new(opts)
 		local key = string.upper((string.gsub(kKey.get(), "%s", "")))
 		local user = trim(kUser.get())
 		local pass = kPass.get()
+		local confirm = kConfirm.get()
 		if key == "" then
 			setStatus("Enter your key.")
 			return
@@ -1134,19 +1130,23 @@ function Auth.new(opts)
 			setStatus("Password must be at least 6 characters.")
 			return
 		end
+		if pass ~= confirm then
+			setStatus("The two passwords do not match.")
+			return
+		end
 		local hwid = getHwid()
 		if hwid == nil then
 			setStatus("Could not read this device's HWID.")
 			return
 		end
 		setStatus("")
-		setBusy(true, kBtn, "Create account", "Please wait...")
+		setBusy(true, kBtn, "register", "please wait...")
 		task.spawn(function()
 			local res = post("register", { key = key, username = user, password = pass, hwid = hwid })
 			if not alive then
 				return
 			end
-			setBusy(false, kBtn, "Create account", "Please wait...")
+			setBusy(false, kBtn, "register", "please wait...")
 			if res.ok then
 				-- account made: go to the login page with the username filled in
 				lUser.box.Text = user
@@ -1154,6 +1154,7 @@ function Auth.new(opts)
 				kKey.clear()
 				kUser.clear()
 				kPass.clear()
+				kConfirm.clear()
 				showPage("login", true)
 				setStatus("Account created! Now log in.", true)
 			else
@@ -1178,13 +1179,13 @@ function Auth.new(opts)
 			return
 		end
 		setStatus("")
-		setBusy(true, lBtn, "Log in", "Logging in...")
+		setBusy(true, lBtn, "log in", "logging in...")
 		task.spawn(function()
 			local res = post("login", { username = user, password = pass, hwid = hwid })
 			if not alive then
 				return
 			end
-			setBusy(false, lBtn, "Log in", "Logging in...")
+			setBusy(false, lBtn, "log in", "logging in...")
 			if res.ok and type(res.token) == "string" and res.token ~= "" then
 				local session = {
 					token = res.token,
@@ -1228,13 +1229,13 @@ function Auth.new(opts)
 		end
 		-- ask the server: the name and expiry that are passed on come from its answer, not from the file
 		local sess = current
-		setBusy(true, wContinue, "Continue", "Checking...")
+		setBusy(true, wContinue, "continue", "checking...")
 		task.spawn(function()
 			local res = post("verify", { token = sess.token, username = sess.username, hwid = sess.hwid })
 			if not alive then
 				return
 			end
-			setBusy(false, wContinue, "Continue", "Checking...")
+			setBusy(false, wContinue, "continue", "checking...")
 			if res.ok then
 				local checked = {
 					token = sess.token,
@@ -1264,7 +1265,7 @@ function Auth.new(opts)
 	lBtn.Activated:Connect(doLogin)
 	wContinue.Activated:Connect(doContinue)
 	wLogout.Activated:Connect(doLogout)
-	kPass.onEnter = doRegister
+	kKey.onEnter = doRegister
 	lPass.onEnter = doLogin
 
 	tabKey.Activated:Connect(function()
