@@ -3,11 +3,15 @@
 --
 -- One small square window: a title strip (yur1 / date on the left, the account name on the right), a two-tab
 -- switch (login | register) and two columns of fields.
+-- The register and login pages have NO action buttons: press Enter in the last field to submit.
+-- The selected tab has a light red gradient.
 -- Three pages in one window:
 --   REGISTER page account (username, password, confirm password) on the left, the license key on the right -> "register"
---                 The server checks the key (it must exist, be unused and not revoked), makes the account
---                 and marks the key as used. Then the window goes to the LOGIN page.
---   LOGIN page    Username + Password + "remember me" -> "login" (remember me off = the session is not saved)
+--                 Press Enter on the license key field. The server checks the key (it must exist, be unused
+--                 and not revoked), makes the account and marks the key as used. Then the window goes to the
+--                 LOGIN page.
+--   LOGIN page    Username + Password + "remember me" -> "login" (press Enter on the password field;
+--                 remember me off = the session is not saved)
 --                 The server checks the password and the HWID. The first time an account logs in, the
 --                 HWID of that device is saved on the account; from then on only that device can log in.
 --   WELCOME page  Shown on load when this device already has a saved session (small, compact window).
@@ -110,6 +114,8 @@ function Auth.new(opts)
 	local GOOD       = Color3.fromRGB(110, 200, 140)
 	local BAD        = Color3.fromRGB(214, 90, 90)
 	local ACCENT     = Color3.fromRGB(196, 92, 92)    -- "yur" in the title, top line, selected tab, focus ring
+	local TAB_GRAD_TOP    = Color3.fromRGB(236, 150, 150) -- selected tab gradient, light red at the top
+	local TAB_GRAD_BOTTOM = Color3.fromRGB(176, 84, 84)   -- selected tab gradient, deeper red at the bottom
 
 	local FONT       = Enum.Font.SourceSansSemibold
 	local FONT_BOLD  = Enum.Font.SourceSansBold
@@ -491,7 +497,7 @@ function Auth.new(opts)
 		ZIndex = 3,
 	}, header)
 
-	-- two tabs: login | register. The selected one takes the colour of the body and gets a red line on top.
+	-- two tabs: login | register. The selected one gets a light red gradient and a red line on top.
 	local tabs = new("Frame", {
 		Name = "Tabs",
 		Position = UDim2.fromOffset(0, HEAD_H),
@@ -501,36 +507,54 @@ function Auth.new(opts)
 		ZIndex = 2,
 	}, window)
 
+	-- The gradient sits on a frame BEHIND the text button (a UIGradient on a text button would
+	-- tint the text too). Returns the button, the red top line and the gradient fill.
 	local function makeTab(xScale, text)
+		local fill = new("Frame", {
+			Name = "TabFill",
+			Position = UDim2.fromScale(xScale, 0),
+			Size = UDim2.fromScale(0.5, 1),
+			BackgroundColor3 = Color3.new(1, 1, 1),
+			BackgroundTransparency = 1,
+			BorderSizePixel = 0,
+			ZIndex = 3,
+		}, tabs)
+		new("UIGradient", {
+			Rotation = 90,
+			Color = ColorSequence.new({
+				ColorSequenceKeypoint.new(0, TAB_GRAD_TOP),
+				ColorSequenceKeypoint.new(1, TAB_GRAD_BOTTOM),
+			}),
+		}, fill)
 		local b = new("TextButton", {
 			AutoButtonColor = false,
 			Position = UDim2.fromScale(xScale, 0),
 			Size = UDim2.fromScale(0.5, 1),
-			BackgroundColor3 = TAB_OFF,
+			BackgroundTransparency = 1,
 			BorderSizePixel = 0,
 			Font = FONT,
 			Text = text,
 			TextSize = TEXT_SIZE,
 			TextColor3 = DIM_TEXT,
-			ZIndex = 3,
+			ZIndex = 4,
 		}, tabs)
 		local bar = new("Frame", {
 			Size = UDim2.new(1, 0, 0, 2),
 			BackgroundColor3 = ACCENT,
 			BorderSizePixel = 0,
 			Visible = false,
-			ZIndex = 4,
+			ZIndex = 5,
 		}, b)
-		return b, bar
+		return b, bar, fill
 	end
-	local tabLogin, barLogin = makeTab(0, "login")
-	local tabKey, barKey = makeTab(0.5, "register")
+	local tabLogin, barLogin, fillLogin = makeTab(0, "login")
+	local tabKey, barKey, fillKey = makeTab(0.5, "register")
 	new("Frame", {
 		Position = UDim2.new(0.5, 0, 0, 0),
 		Size = UDim2.new(0, 1, 1, 0),
 		BackgroundColor3 = BORDER,
 		BorderSizePixel = 0,
-		ZIndex = 4,
+		ZIndex = 6,
 	}, tabs)
 
 	local content = new("Frame", {
@@ -984,6 +1008,7 @@ function Auth.new(opts)
 
 	-- a full width button with a vertical gradient and a thin border; the border turns red on hover.
 	-- The gradient sits on a frame behind the text button, so the text colour is not touched by it.
+	-- (only the welcome page uses these now: continue / log out)
 	local function makeButton(parent, y, text)
 		local holder = new("Frame", {
 			Position = UDim2.fromOffset(0, y),
@@ -1035,18 +1060,19 @@ function Auth.new(opts)
 	local loginPage = newPage("LoginPage", false)
 	local welcomePage = newPage("WelcomePage", false)
 
-	-- REGISTER page: an "account" panel on the left, a "license" panel (key + button) on the right
+	-- REGISTER page: an "account" panel on the left, a "license" panel (key) on the right. No button:
+	-- Enter on the license key field registers.
 	local kLeft = makePanel(keyPage, 0, "account")
 	local kRight = makePanel(keyPage, 1, "license")
 	local kUser = makeField(kLeft, 34, "username", "type here", false)
 	local kPass = makeField(kLeft, 90, "password", "type here", true, true)
 	local kConfirm = makeField(kLeft, 146, "confirm password", "type here", true, false)
 	local kKey = makeField(kRight, 34, "license key", "Y1-XXXX-XXXX-XXXX", false)
-	hint(kRight, 90, "your key is used up when the account is created.")
-	local kBtn = makeButton(kRight, 163, "register")
+	hint(kRight, 90, "your key is used up when the account is created. press enter on the key field to register.")
 
-	-- LOGIN page: one "credentials" panel (username, password, remember me, login)
-	local lUser, lPass, lBtn
+	-- LOGIN page: one "credentials" panel (username, password, remember me). No button:
+	-- Enter on the password field logs in.
+	local lUser, lPass
 	local rememberState = { on = true }
 	do
 		local inner = makePanel(loginPage, nil, "credentials")
@@ -1111,7 +1137,8 @@ function Auth.new(opts)
 			paintRemember()
 		end)
 
-		lBtn = makeButton(inner, 174, "login")
+		label(inner, "press enter on the password field to log in.", UDim2.fromOffset(0, 176),
+			UDim2.new(1, 0, 0, 16), FONT, SMALL_SIZE, DIM_TEXT)
 	end
 
 	-- WELCOME page: the remembered account (read only) + continue / log out
@@ -1225,15 +1252,16 @@ function Auth.new(opts)
 		lPass.box:CaptureFocus()
 	end
 
+	-- the selected tab: light red gradient fill + white text + red line on top. The other one: flat dark, dim text.
 	local function paintTabs()
 		local isKey = (page == "key")
+		TweenService:Create(fillKey, FAST, { BackgroundTransparency = isKey and 0 or 1 }):Play()
+		TweenService:Create(fillLogin, FAST, { BackgroundTransparency = isKey and 1 or 0 }):Play()
 		TweenService:Create(tabKey, FAST, {
-			BackgroundColor3 = isKey and BG or TAB_OFF,
-			TextColor3 = isKey and TEXT_COLOR or DIM_TEXT,
+			TextColor3 = isKey and Color3.new(1, 1, 1) or DIM_TEXT,
 		}):Play()
 		TweenService:Create(tabLogin, FAST, {
-			BackgroundColor3 = isKey and TAB_OFF or BG,
-			TextColor3 = isKey and DIM_TEXT or TEXT_COLOR,
+			TextColor3 = isKey and DIM_TEXT or Color3.new(1, 1, 1),
 		}):Play()
 		barKey.Visible = isKey
 		barLogin.Visible = not isKey
@@ -1342,8 +1370,15 @@ function Auth.new(opts)
 	---------------------------------------------------------------------
 	-- ACTIONS
 	---------------------------------------------------------------------
+	-- btn can be nil (register and login have no button): then the busy text goes to the footer line
 	local function setBusy(b, btn, idleText, busyText)
 		busy = b
+		if btn == nil then
+			if b then
+				setStatus(busyText, true)
+			end
+			return
+		end
 		if b then
 			btn.Text = busyText
 			btn.TextTransparency = 0.4
@@ -1413,13 +1448,13 @@ function Auth.new(opts)
 			return
 		end
 		setStatus("")
-		setBusy(true, kBtn, "register", "please wait...")
+		setBusy(true, nil, "register", "please wait...")
 		task.spawn(function()
 			local res = post("register", { key = key, username = user, password = pass, hwid = hwid })
 			if not alive then
 				return
 			end
-			setBusy(false, kBtn, "register", "please wait...")
+			setBusy(false, nil, "register", "please wait...")
 			if res.ok then
 				-- account made: go to the login page with the username filled in
 				lUser.box.Text = user
@@ -1452,13 +1487,13 @@ function Auth.new(opts)
 			return
 		end
 		setStatus("")
-		setBusy(true, lBtn, "login", "logging in...")
+		setBusy(true, nil, "login", "logging in...")
 		task.spawn(function()
 			local res = post("login", { username = user, password = pass, hwid = hwid })
 			if not alive then
 				return
 			end
-			setBusy(false, lBtn, "login", "logging in...")
+			setBusy(false, nil, "login", "logging in...")
 			if res.ok and type(res.token) == "string" and res.token ~= "" then
 				local session = {
 					token = res.token,
@@ -1538,8 +1573,7 @@ function Auth.new(opts)
 		dropToStart("You have been logged out.", true)
 	end
 
-	kBtn.Activated:Connect(doRegister)
-	lBtn.Activated:Connect(doLogin)
+	-- register and login have no buttons: Enter on the last field submits
 	wContinue.Activated:Connect(doContinue)
 	wLogout.Activated:Connect(doLogout)
 	kKey.onEnter = doRegister
