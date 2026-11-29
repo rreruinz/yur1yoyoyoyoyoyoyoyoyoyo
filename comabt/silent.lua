@@ -1,73 +1,125 @@
 -- silent.lua  (Combat tab > Silent page)
 -- ASCII only, conservative syntax (no += and no continue).
 --
--- Loaded by main.lua, built by combat/aimbot.lua into its "Silent" side:   Silent.build(container, T, H, ctx)
--- The engine (createSilentAim) hooks mouse.Hit and mouse.Target via getrawmetatable so bullets
--- travel to the nearest valid target while the crosshair stays wherever the player aimed.
---
---   Main   : Silent Aim (switch, Keybind, Mode, Hit Part, FOV Shape)
---   Checks : Team Check, Forcefield Check, Health Check (Min Health), Knocked Check, Distance (Min / Max)
---   Tuning : FOV Radius, Smooth, Head Offset
---
--- ctx.Win.CombatSilent  = the frame aimbot.lua exposes for adding items externally
--- ctx.Win.CombatShow("Silent") to switch pages from code
--- Build signature: Silent.build(container, T, H, ctx) -> { Api = api, Unload = fn }
+-- Features:
+--   Method    : Normal (mouse.Hit hook) | Raycast (camera raycast + confirm)
+--   Hit Part  : Head, HumanoidRootPart, Torso, UpperTorso, RightUpperArm, LeftUpperArm,
+--               RightLowerArm, LeftLowerArm, RightHand, LeftHand,
+--               RightUpperLeg, LeftUpperLeg, RightLowerLeg, LeftLowerLeg, RightFoot, LeftFoot
+--   FOV Shape : Circle | Square  +  Show FOV (color, thickness, filled, opacity)
+--   Checks    : Team, FF, Health, Knocked, Distance Min/Max
+--   Tuning    : FOV Radius, Head Offset, Prediction X (1-20), Prediction Y (1-20), Hitchance (1-100)
+--   Mode      : Hold | Toggle | Always  +  Keybind
 
 local CONFIG = {
-    Enabled      = false,
-    Key          = Enum.KeyCode.U,
-    Mode         = "Toggle",
-    HitPart      = "HumanoidRootPart",
-    FOVShape     = "Circle",
-    TeamCheck    = true,
+    Enabled         = false,
+    Key             = Enum.KeyCode.U,
+    Mode            = "Toggle",
+    Method          = "Normal",
+    HitPart         = "HumanoidRootPart",
+    FOVShape        = "Circle",
+    ShowFOV         = true,
+    FOVColor        = Color3.fromRGB(255, 60, 60),
+    FOVThickness    = 1,
+    FOVFilled       = false,
+    FOVOpacity      = 0.8,
+    TeamCheck       = true,
     ForceFieldCheck = true,
-    HealthCheck  = false,
-    MinHealth    = 20,
-    KnockedCheck = false,
-    MinDist      = 0,
-    MaxDist      = 1000,
-    FOVRadius    = 150,
-    Smooth       = 0,
-    HeadOffset   = 0,
+    HealthCheck     = false,
+    MinHealth       = 20,
+    KnockedCheck    = false,
+    MinDist         = 0,
+    MaxDist         = 1000,
+    FOVRadius       = 150,
+    HeadOffset      = 0,
+    PredictionX     = 1,
+    PredictionY     = 1,
+    Hitchance       = 100,
 }
 
 local RANGES = {
-    MinDist    = { 0, 5000 },
-    MaxDist    = { 0, 5000 },
-    MinHealth  = { 0, 100 },
-    FOVRadius  = { 10, 800 },
-    Smooth     = { 0, 100 },
-    HeadOffset = { -20, 20 },
+    MinDist      = { 0, 5000 },
+    MaxDist      = { 0, 5000 },
+    MinHealth    = { 0, 100 },
+    FOVRadius    = { 10, 800 },
+    FOVThickness = { 1, 6 },
+    FOVOpacity   = { 0, 1 },
+    HeadOffset   = { -20, 20 },
+    PredictionX  = { 1, 20 },
+    PredictionY  = { 1, 20 },
+    Hitchance    = { 1, 100 },
 }
 
 local ENUMS = {
     Mode     = { "Hold", "Toggle", "Always" },
-    HitPart  = { "HumanoidRootPart", "Head", "Torso" },
+    Method   = { "Normal", "Raycast" },
+    HitPart  = {
+        "HumanoidRootPart",
+        "Head",
+        "Torso",
+        "UpperTorso",
+        "RightUpperArm",
+        "LeftUpperArm",
+        "RightLowerArm",
+        "LeftLowerArm",
+        "RightHand",
+        "LeftHand",
+        "RightUpperLeg",
+        "LeftUpperLeg",
+        "RightLowerLeg",
+        "LeftLowerLeg",
+        "RightFoot",
+        "LeftFoot",
+    },
     FOVShape = { "Circle", "Square" },
 }
 
 local BOOLS = {
     Enabled         = true,
+    ShowFOV         = true,
     TeamCheck       = true,
     ForceFieldCheck = true,
     HealthCheck     = true,
     KnockedCheck    = true,
+    FOVFilled       = true,
 }
 
 local KEY_SHORT = {
-    LeftControl = "LCtrl", RightControl = "RCtrl", LeftShift = "LShift", RightShift = "RShift",
-    LeftAlt     = "LAlt",  RightAlt     = "RAlt",
-    Zero        = "0",     One          = "1",     Two    = "2", Three  = "3", Four   = "4",
-    Five        = "5",     Six          = "6",     Seven  = "7", Eight  = "8", Nine   = "9",
-    Return      = "Enter", Backquote    = "`",
+    LeftControl  = "LCtrl",  RightControl = "RCtrl",
+    LeftShift    = "LShift", RightShift   = "RShift",
+    LeftAlt      = "LAlt",   RightAlt     = "RAlt",
+    Zero         = "0",      One          = "1",    Two    = "2",
+    Three        = "3",      Four         = "4",    Five   = "5",
+    Six          = "6",      Seven        = "7",    Eight  = "8",
+    Nine         = "9",      Return       = "Enter", Backquote = "`",
+}
+
+-- part fallback priority lists (R15 / R6 names)
+local PART_FALLBACKS = {
+    HumanoidRootPart = { "HumanoidRootPart", "Torso", "UpperTorso" },
+    Head             = { "Head" },
+    Torso            = { "UpperTorso", "Torso", "HumanoidRootPart" },
+    UpperTorso       = { "UpperTorso", "Torso", "HumanoidRootPart" },
+    RightUpperArm    = { "RightUpperArm", "Right Arm", "HumanoidRootPart" },
+    LeftUpperArm     = { "LeftUpperArm", "Left Arm", "HumanoidRootPart" },
+    RightLowerArm    = { "RightLowerArm", "Right Arm", "HumanoidRootPart" },
+    LeftLowerArm     = { "LeftLowerArm", "Left Arm", "HumanoidRootPart" },
+    RightHand        = { "RightHand", "Right Arm", "HumanoidRootPart" },
+    LeftHand         = { "LeftHand", "Left Arm", "HumanoidRootPart" },
+    RightUpperLeg    = { "RightUpperLeg", "Right Leg", "HumanoidRootPart" },
+    LeftUpperLeg     = { "LeftUpperLeg", "Left Leg", "HumanoidRootPart" },
+    RightLowerLeg    = { "RightLowerLeg", "Right Leg", "HumanoidRootPart" },
+    LeftLowerLeg     = { "LeftLowerLeg", "Left Leg", "HumanoidRootPart" },
+    RightFoot        = { "RightFoot", "Right Leg", "HumanoidRootPart" },
+    LeftFoot         = { "LeftFoot", "Left Leg", "HumanoidRootPart" },
 }
 
 ---------------------------------------------------------------------
 -- ENGINE
 ---------------------------------------------------------------------
 local function createSilentAim(userOpts)
-    local Players        = game:GetService("Players")
-    local RunService     = game:GetService("RunService")
+    local Players          = game:GetService("Players")
+    local RunService       = game:GetService("RunService")
     local UserInputService = game:GetService("UserInputService")
 
     local LocalPlayer = Players.LocalPlayer
@@ -78,13 +130,83 @@ local function createSilentAim(userOpts)
         S[k] = v
     end
 
-    local running    = true
-    local armed      = false
-    local hitOverride = nil
+    local running        = true
+    local armed          = false
+    local hitOverride    = nil
     local targetOverride = nil
-    local conns      = {}
-    local stateCbs   = {}
-    local lastNote   = ""
+    local conns          = {}
+    local stateCbs       = {}
+    local lastNote       = ""
+
+    -- FOV circle/square drawn with Drawing API
+    local fovDrawing = nil
+    do
+        local ok, d = pcall(function()
+            local circ = Drawing.new("Circle")
+            circ.Visible   = false
+            circ.Color     = S.FOVColor
+            circ.Thickness = S.FOVThickness
+            circ.Filled    = S.FOVFilled
+            circ.Transparency = 1 - S.FOVOpacity
+            circ.NumSides  = 64
+            circ.Radius    = S.FOVRadius
+            return circ
+        end)
+        if ok then
+            fovDrawing = d
+        end
+    end
+
+    local fovSquare = nil
+    do
+        local ok, d = pcall(function()
+            local sq = Drawing.new("Square")
+            sq.Visible      = false
+            sq.Color        = S.FOVColor
+            sq.Thickness    = S.FOVThickness
+            sq.Filled       = S.FOVFilled
+            sq.Transparency = 1 - S.FOVOpacity
+            return sq
+        end)
+        if ok then
+            fovSquare = d
+        end
+    end
+
+    local function updateFovDraw(mousePos)
+        -- hide both first
+        if fovDrawing then
+            fovDrawing.Visible = false
+        end
+        if fovSquare then
+            fovSquare.Visible = false
+        end
+        if not S.ShowFOV then
+            return
+        end
+        local r   = S.FOVRadius
+        local col = S.FOVColor
+        local th  = S.FOVThickness
+        local fil = S.FOVFilled
+        local tr  = 1 - S.FOVOpacity
+        if S.FOVShape == "Circle" and fovDrawing then
+            fovDrawing.Position      = mousePos
+            fovDrawing.Radius        = r
+            fovDrawing.Color         = col
+            fovDrawing.Thickness     = th
+            fovDrawing.Filled        = fil
+            fovDrawing.Transparency  = tr
+            fovDrawing.Visible       = true
+        elseif S.FOVShape == "Square" and fovSquare then
+            fovSquare.Position       = Vector2.new(mousePos.X - r, mousePos.Y - r)
+            fovSquare.Size           = Vector2.new(r * 2, r * 2)
+            fovSquare.Color          = col
+            fovSquare.Thickness      = th
+            fovSquare.Filled         = fil
+            fovSquare.Transparency   = tr
+            fovSquare.Visible        = true
+        end
+    end
 
     local function notify()
         local key = tostring(S.Enabled) .. tostring(armed)
@@ -97,7 +219,6 @@ local function createSilentAim(userOpts)
         end
     end
 
-    -- check KO value same pattern as triggerbot
     local function isKnocked(char)
         local be = char:FindFirstChild("BodyEffects")
         if be == nil then
@@ -154,13 +275,8 @@ local function createSilentAim(userOpts)
     end
 
     local function getHitPart(char)
-        local partName = S.HitPart
-        local part = char:FindFirstChild(partName)
-        if part then
-            return part
-        end
-        -- fallback chain
-        local fallbacks = { "HumanoidRootPart", "Torso", "UpperTorso", "Head" }
+        local wantedName = S.HitPart
+        local fallbacks  = PART_FALLBACKS[wantedName] or { wantedName, "HumanoidRootPart" }
         for i = 1, #fallbacks do
             local p = char:FindFirstChild(fallbacks[i])
             if p then
@@ -170,12 +286,75 @@ local function createSilentAim(userOpts)
         return nil
     end
 
+    -- prediction: offset world position by velocity * factor
+    local function applyPrediction(part)
+        local base = part.Position + Vector3.new(0, S.HeadOffset, 0)
+        local vel  = Vector3.new(0, 0, 0)
+        local ok, v = pcall(function()
+            return part.AssemblyLinearVelocity
+        end)
+        if ok and v then
+            vel = v
+        end
+        local px = (S.PredictionX - 1) / 19   -- 0 at min, 1 at max
+        local py = (S.PredictionY - 1) / 19
+        local predOffset = Vector3.new(
+            vel.X * px * 0.1,
+            vel.Y * py * 0.1,
+            vel.Z * px * 0.1
+        )
+        return base + predOffset
+    end
+
+    -- hitchance roll: returns true if this frame should aim
+    local function passesHitchance()
+        if S.Hitchance >= 100 then
+            return true
+        end
+        return math.random(1, 100) <= S.Hitchance
+    end
+
+    -- RAYCAST method: cast from camera toward target, confirm LOS
+    local rayParams = RaycastParams.new()
+    rayParams.FilterType  = Enum.RaycastFilterType.Exclude
+    rayParams.IgnoreWater = true
+
+    local function rayCastConfirm(targetPart, targetChar)
+        local camPos  = Camera.CFrame.Position
+        local aimPos  = applyPrediction(targetPart)
+        local dir     = (aimPos - camPos)
+        local dist    = dir.Magnitude
+        if dist < 0.1 then
+            return true, aimPos
+        end
+        local own = LocalPlayer.Character
+        local excl = {}
+        if own then
+            excl[1] = own
+        end
+        excl[#excl + 1] = targetChar
+        rayParams.FilterDescendantsInstances = excl
+
+        -- cast a short distance and see if anything blocks it
+        local res = workspace:Raycast(camPos, dir.Unit * (dist - 0.5), rayParams)
+        if res == nil then
+            -- clear LOS, good to aim
+            return true, aimPos
+        end
+        -- hit something that is part of the target char
+        if res.Instance:IsDescendantOf(targetChar) then
+            return true, aimPos
+        end
+        return false, nil
+    end
+
     local function getNearestTarget()
-        local bestPlayer   = nil
-        local bestPart     = nil
-        local bestDist     = S.FOVRadius + 1
-        local mousePos     = UserInputService:GetMouseLocation()
-        local all          = Players:GetPlayers()
+        local bestPlayer  = nil
+        local bestPart    = nil
+        local bestAimPos  = nil
+        local bestDist    = S.FOVRadius + 1
+        local mousePos    = UserInputService:GetMouseLocation()
+        local all         = Players:GetPlayers()
 
         for i = 1, #all do
             local plr = all[i]
@@ -186,19 +365,35 @@ local function createSilentAim(userOpts)
                     local root = char:FindFirstChild("HumanoidRootPart")
                     if hum and root then
                         if isValidTarget(plr, char, hum) then
-                            local worldPos   = root.Position + Vector3.new(0, S.HeadOffset, 0)
+                            local worldPos    = root.Position + Vector3.new(0, S.HeadOffset, 0)
                             local screenPos, onScreen = Camera:WorldToViewportPoint(worldPos)
                             if onScreen then
-                                local sDist = math.sqrt(
+                                local sDist   = math.sqrt(
                                     (screenPos.X - mousePos.X)^2 +
                                     (screenPos.Y - mousePos.Y)^2
                                 )
-                                local wDist = (root.Position - Camera.CFrame.Position).Magnitude
+                                local wDist   = (root.Position - Camera.CFrame.Position).Magnitude
                                 if wDist >= S.MinDist and wDist <= S.MaxDist then
                                     if inFOV(screenPos, mousePos) and sDist < bestDist then
-                                        bestDist   = sDist
-                                        bestPlayer = plr
-                                        bestPart   = getHitPart(char)
+                                        local part = getHitPart(char)
+                                        if part then
+                                            bestDist   = sDist
+                                            bestPlayer = plr
+                                            bestPart   = part
+
+                                            if S.Method == "Raycast" then
+                                                local ok, aimPos = rayCastConfirm(part, char)
+                                                if ok then
+                                                    bestAimPos = aimPos
+                                                else
+                                                    bestPlayer = nil
+                                                    bestPart   = nil
+                                                    bestAimPos = nil
+                                                end
+                                            else
+                                                bestAimPos = applyPrediction(part)
+                                            end
+                                        end
                                     end
                                 end
                             end
@@ -208,10 +403,10 @@ local function createSilentAim(userOpts)
             end
         end
 
-        return bestPlayer, bestPart
+        return bestPlayer, bestPart, bestAimPos
     end
 
-    -- RenderStepped: update override every frame
+    -- RenderStepped loop
     local STEP_NAME = string.format("Y1SilentStep_%d_%d", math.floor(os.clock() * 1000), math.random(1, 1000000))
 
     pcall(function()
@@ -219,15 +414,26 @@ local function createSilentAim(userOpts)
     end)
 
     RunService:BindToRenderStep(STEP_NAME, Enum.RenderPriority.Camera.Value + 1, function()
+        local mousePos = UserInputService:GetMouseLocation()
+
         if not running or not armed then
+            hitOverride    = nil
+            targetOverride = nil
+            updateFovDraw(mousePos)
+            return
+        end
+
+        updateFovDraw(mousePos)
+
+        if not passesHitchance() then
             hitOverride    = nil
             targetOverride = nil
             return
         end
-        local plr, part = getNearestTarget()
-        if plr and part then
-            local offset = Vector3.new(0, S.HeadOffset, 0)
-            hitOverride    = part.Position + offset
+
+        local plr, part, aimPos = getNearestTarget()
+        if plr and part and aimPos then
+            hitOverride    = aimPos
             targetOverride = part
         else
             hitOverride    = nil
@@ -235,7 +441,7 @@ local function createSilentAim(userOpts)
         end
     end)
 
-    -- metatable hook
+    -- metatable hook (Normal method: redirect mouse.Hit)
     local mouse    = LocalPlayer:GetMouse()
     local mouseMT  = getrawmetatable(game)
     local oldIndex = mouseMT.__index
@@ -244,10 +450,10 @@ local function createSilentAim(userOpts)
 
     mouseMT.__index = newcclosure(function(self, key)
         if running and armed and self == mouse then
-            if key == "Hit" and hitOverride then
+            if key == "Hit" and hitOverride and S.Method == "Normal" then
                 return CFrame.new(hitOverride)
             end
-            if key == "Target" and targetOverride and targetOverride.Parent then
+            if key == "Target" and targetOverride and targetOverride.Parent and S.Method == "Normal" then
                 return targetOverride
             end
         end
@@ -256,7 +462,6 @@ local function createSilentAim(userOpts)
 
     setreadonly(mouseMT, true)
 
-    -- armed state management
     local function setArmed(v)
         if not S.Enabled or not running then
             v = false
@@ -326,6 +531,13 @@ local function createSilentAim(userOpts)
             setArmed(false)
             return true
         end
+        if name == "FOVColor" then
+            if typeof(value) ~= "Color3" then
+                return false
+            end
+            S.FOVColor = value
+            return true
+        end
         if ENUMS[name] then
             local list = ENUMS[name]
             for i = 1, #list do
@@ -383,9 +595,10 @@ local function createSilentAim(userOpts)
 
     function api:GetDebug()
         return {
-            armed          = armed,
-            hasOverride    = hitOverride ~= nil,
-            targetName     = targetOverride and targetOverride.Parent and targetOverride.Parent.Name or "none",
+            armed        = armed,
+            hasOverride  = hitOverride ~= nil,
+            targetName   = targetOverride and targetOverride.Parent and targetOverride.Parent.Name or "none",
+            method       = S.Method,
         }
     end
 
@@ -399,7 +612,6 @@ local function createSilentAim(userOpts)
         targetOverride = nil
         S.Enabled      = false
 
-        -- restore metatable
         setreadonly(mouseMT, false)
         mouseMT.__index = oldIndex
         setreadonly(mouseMT, true)
@@ -407,6 +619,20 @@ local function createSilentAim(userOpts)
         pcall(function()
             RunService:UnbindFromRenderStep(STEP_NAME)
         end)
+
+        if fovDrawing then
+            pcall(function()
+                fovDrawing:Remove()
+            end)
+            fovDrawing = nil
+        end
+        if fovSquare then
+            pcall(function()
+                fovSquare:Remove()
+            end)
+            fovSquare = nil
+        end
+
         for i = 1, #conns do
             pcall(function()
                 conns[i]:Disconnect()
@@ -428,13 +654,13 @@ local function createSilentAim(userOpts)
 end
 
 ---------------------------------------------------------------------
--- PAGE (mirrors trigger.lua layout)
+-- PAGE
 ---------------------------------------------------------------------
 local Silent = {}
 
 local PANELS = {
-    { id = "Main",   title = "Silent Aim", tall = true,  icon = "target" },
-    { id = "Checks", title = "Checks",     tall = false, icon = "check"  },
+    { id = "Main",   title = "Silent Aim", tall = true,  icon = "target"  },
+    { id = "Checks", title = "Checks",     tall = false, icon = "check"   },
     { id = "Tuning", title = "Tuning",     tall = true,  icon = "diamond" },
 }
 
@@ -443,30 +669,41 @@ local function sl(key, name, step, fmt)
 end
 
 local SECTIONS = {
-    { id = "silent",  panel = "Main",   title = "Silent Aim",   search = "Silent Aim",   words = "silent aim aimbot bullet redirect mouse",
+    -- Main panel
+    { id = "silent", panel = "Main", title = "Silent Aim", search = "Silent Aim", words = "silent aim aimbot bullet redirect mouse",
         switch = "Enabled", keybind = true, mode = true,
         enums = {
+            { key = "Method",   name = "Method"    },
             { key = "HitPart",  name = "Hit Part"  },
             { key = "FOVShape", name = "FOV Shape" },
         } },
 
-    { id = "team",    panel = "Checks", title = "Team Check",        search = "Silent Team Check",        words = "silent team teammates",
+    -- Checks panel
+    { id = "team",    panel = "Checks", title = "Team Check",       search = "Silent Team Check",       words = "silent team teammates",
         switch = "TeamCheck" },
-    { id = "ff",      panel = "Checks", title = "Forcefield Check",  search = "Silent Forcefield Check",  words = "silent forcefield shield spawn",
+    { id = "ff",      panel = "Checks", title = "Forcefield Check", search = "Silent Forcefield Check", words = "silent forcefield shield spawn",
         switch = "ForceFieldCheck" },
-    { id = "health",  panel = "Checks", title = "Health Check",      search = "Silent Health Check",      words = "silent health low hp",
+    { id = "health",  panel = "Checks", title = "Health Check",     search = "Silent Health Check",     words = "silent health low hp",
         switch = "HealthCheck", sliders = { sl("MinHealth", "Min Health", 1, "%d%%") } },
-    { id = "knocked", panel = "Checks", title = "Knocked Check",     search = "Silent Knocked Check",     words = "silent knocked ko down zee hood",
+    { id = "knocked", panel = "Checks", title = "Knocked Check",    search = "Silent Knocked Check",    words = "silent knocked ko down zee hood",
         switch = "KnockedCheck" },
-    { id = "dist",    panel = "Checks", title = "Distance",          search = "Silent Distance",          words = "silent distance range min max studs",
+    { id = "dist",    panel = "Checks", title = "Distance",         search = "Silent Distance",         words = "silent distance range min max studs",
         sliders = { sl("MinDist", "Min", 5, "%d"), sl("MaxDist", "Max", 5, "%d") } },
 
-    { id = "fov",     panel = "Tuning", title = "FOV",               search = "Silent FOV",               words = "silent fov radius field view",
+    -- Tuning panel
+    { id = "fov",     panel = "Tuning", title = "FOV",              search = "Silent FOV",              words = "silent fov radius field view size",
         sliders = { sl("FOVRadius", "Radius", 5, "%d px") } },
-    { id = "smooth",  panel = "Tuning", title = "Smooth",            search = "Silent Smooth",            words = "silent smooth lerp interpolate",
-        sliders = { sl("Smooth", "Smooth", 1, "%d") } },
-    { id = "offset",  panel = "Tuning", title = "Head Offset",       search = "Silent Head Offset",       words = "silent head offset aim position vertical",
+    { id = "showfov", panel = "Tuning", title = "Show FOV",         search = "Silent Show FOV",         words = "silent show fov visual circle square draw",
+        switch = "ShowFOV",
+        sliders = { sl("FOVThickness", "Thickness", 1, "%d"), sl("FOVOpacity", "Opacity", 0.05, "%.2f") },
+        colorpick = { key = "FOVColor", name = "FOV Color" },
+        boolrow   = { key = "FOVFilled", name = "Filled" } },
+    { id = "offset",  panel = "Tuning", title = "Head Offset",      search = "Silent Head Offset",      words = "silent head offset aim position vertical",
         sliders = { sl("HeadOffset", "Offset", 1, "%d") } },
+    { id = "pred",    panel = "Tuning", title = "Prediction",       search = "Silent Prediction",       words = "silent prediction lead velocity movement",
+        sliders = { sl("PredictionX", "Pred X", 1, "%d"), sl("PredictionY", "Pred Y", 1, "%d") } },
+    { id = "hchance", panel = "Tuning", title = "Hitchance",        search = "Silent Hitchance",        words = "silent hitchance chance hit probability",
+        sliders = { sl("Hitchance", "Chance", 1, "%d%%") } },
 }
 
 function Silent.build(container, T, H, ctx)
@@ -480,26 +717,25 @@ function Silent.build(container, T, H, ctx)
     local FAST   = T.FAST
     local SMOOTH = T.SMOOTH
 
-    local GAP              = 14
-    local HEAD             = 38
-    local SPACE            = tonumber(ctx.SwitcherSpace) or 31
-    local EXTRAS_SPACE     = 14
-    local BODY_PAD_X       = 14
-    local BODY_PAD_TOP     = 16
-    local BODY_PAD_BOTTOM  = 18
-    local SECTION_GAP      = 18
-    local HEADER_H         = 28
-    local BOX_PAD          = 10
-    local BOX_GAP          = 9
-    local ROW_H            = 28
-    local SLIDER_H         = 38
-    local OPT_H            = 26
-    local DD_W             = 116
+    local GAP             = 14
+    local HEAD            = 38
+    local SPACE           = tonumber(ctx.SwitcherSpace) or 31
+    local EXTRAS_SPACE    = 14
+    local BODY_PAD_X      = 14
+    local BODY_PAD_TOP    = 16
+    local BODY_PAD_BOTTOM = 18
+    local SECTION_GAP     = 18
+    local HEADER_H        = 28
+    local BOX_PAD         = 10
+    local BOX_GAP         = 9
+    local ROW_H           = 28
+    local SLIDER_H        = 38
+    local OPT_H           = 26
+    local DD_W            = 116
 
     local running = true
     local conns   = {}
 
-    -- stop any old instance
     local okEnv, env = pcall(getgenv)
     if not okEnv or type(env) ~= "table" then
         env = nil
@@ -515,51 +751,50 @@ function Silent.build(container, T, H, ctx)
     end
 
     local root = new("Frame", {
-        Name                = "SilentRoot",
-        Size                = UDim2.fromScale(1, 1),
+        Name                   = "SilentRoot",
+        Size                   = UDim2.fromScale(1, 1),
         BackgroundTransparency = 1,
-        BorderSizePixel     = 0,
+        BorderSizePixel        = 0,
     }, container)
 
     new("UIListLayout", {
-        FillDirection        = Enum.FillDirection.Horizontal,
-        HorizontalAlignment  = Enum.HorizontalAlignment.Left,
-        VerticalAlignment    = Enum.VerticalAlignment.Top,
-        SortOrder            = Enum.SortOrder.LayoutOrder,
-        Padding              = UDim.new(0, GAP),
+        FillDirection       = Enum.FillDirection.Horizontal,
+        HorizontalAlignment = Enum.HorizontalAlignment.Left,
+        VerticalAlignment   = Enum.VerticalAlignment.Top,
+        SortOrder           = Enum.SortOrder.LayoutOrder,
+        Padding             = UDim.new(0, GAP),
     }, root)
 
-    -- icons (identical to trigger.lua)
     local function headerIcon(parent, kind)
         local holder = new("Frame", {
-            Name            = "Icon",
-            Position        = UDim2.fromOffset(14, (HEAD - 16) / 2),
-            Size            = UDim2.fromOffset(16, 16),
+            Name                   = "Icon",
+            Position               = UDim2.fromOffset(14, (HEAD - 16) / 2),
+            Size                   = UDim2.fromOffset(16, 16),
             BackgroundTransparency = 1,
-            BorderSizePixel = 0,
-            ZIndex          = 3,
+            BorderSizePixel        = 0,
+            ZIndex                 = 3,
         }, parent)
         local function bit(w, h, x, y, rot)
             local f = new("Frame", {
-                AnchorPoint     = Vector2.new(0.5, 0.5),
-                Position        = UDim2.new(0.5, x, 0.5, y),
-                Size            = UDim2.fromOffset(w, h),
-                Rotation        = rot or 0,
+                AnchorPoint      = Vector2.new(0.5, 0.5),
+                Position         = UDim2.new(0.5, x, 0.5, y),
+                Size             = UDim2.fromOffset(w, h),
+                Rotation         = rot or 0,
                 BackgroundColor3 = T.ACCENT,
-                BorderSizePixel = 0,
-                ZIndex          = 4,
+                BorderSizePixel  = 0,
+                ZIndex           = 4,
             }, holder)
             corner(f, 1)
             return f
         end
         if kind == "target" then
             local r = new("Frame", {
-                AnchorPoint     = Vector2.new(0.5, 0.5),
-                Position        = UDim2.fromScale(0.5, 0.5),
-                Size            = UDim2.fromOffset(14, 14),
+                AnchorPoint            = Vector2.new(0.5, 0.5),
+                Position               = UDim2.fromScale(0.5, 0.5),
+                Size                   = UDim2.fromOffset(14, 14),
                 BackgroundTransparency = 1,
-                BorderSizePixel = 0,
-                ZIndex          = 4,
+                BorderSizePixel        = 0,
+                ZIndex                 = 4,
             }, holder)
             corner(r, 100)
             stroke(r, T.ACCENT, 2, 0)
@@ -570,13 +805,13 @@ function Silent.build(container, T, H, ctx)
             bit(10, 2, 2, 0, -45)
         else
             local d = new("Frame", {
-                AnchorPoint     = Vector2.new(0.5, 0.5),
-                Position        = UDim2.fromScale(0.5, 0.5),
-                Size            = UDim2.fromOffset(9, 9),
-                Rotation        = 45,
+                AnchorPoint            = Vector2.new(0.5, 0.5),
+                Position               = UDim2.fromScale(0.5, 0.5),
+                Size                   = UDim2.fromOffset(9, 9),
+                Rotation               = 45,
                 BackgroundTransparency = 1,
-                BorderSizePixel = 0,
-                ZIndex          = 4,
+                BorderSizePixel        = 0,
+                ZIndex                 = 4,
             }, holder)
             corner(d, 2)
             stroke(d, T.ACCENT, 2, 0)
@@ -595,11 +830,11 @@ function Silent.build(container, T, H, ctx)
             extraH = SPACE
         end
         local panel = new("Frame", {
-            Name            = def.id .. "Panel",
-            LayoutOrder     = i,
-            Size            = UDim2.new(1 / count, -(GAP * (count - 1)) / count, 1, extraH),
+            Name             = def.id .. "Panel",
+            LayoutOrder      = i,
+            Size             = UDim2.new(1 / count, -(GAP * (count - 1)) / count, 1, extraH),
             BackgroundColor3 = T.SIDEBAR_BG,
-            BorderSizePixel = 0,
+            BorderSizePixel  = 0,
             ClipsDescendants = true,
         }, root)
         corner(panel, 6)
@@ -615,13 +850,13 @@ function Silent.build(container, T, H, ctx)
             end
         end
         local badge = new("Frame", {
-            Name            = "Badge",
-            AnchorPoint     = Vector2.new(1, 0.5),
-            Position        = UDim2.new(1, -12, 0, HEAD / 2),
-            Size            = UDim2.fromOffset(26, 20),
+            Name             = "Badge",
+            AnchorPoint      = Vector2.new(1, 0.5),
+            Position         = UDim2.new(1, -12, 0, HEAD / 2),
+            Size             = UDim2.fromOffset(26, 20),
             BackgroundColor3 = T.CLUSTER_BG,
-            BorderSizePixel = 0,
-            ZIndex          = 3,
+            BorderSizePixel  = 0,
+            ZIndex           = 3,
         }, panel)
         corner(badge, 4)
         stroke(badge, T.BORDER, 1, 0)
@@ -629,28 +864,28 @@ function Silent.build(container, T, H, ctx)
             Enum.Font.GothamMedium, 12, T.ICON, Enum.TextXAlignment.Center).ZIndex = 4
 
         new("Frame", {
-            Name            = "HeadLine",
-            Position        = UDim2.fromOffset(0, HEAD),
-            Size            = UDim2.new(1, 0, 0, 1),
-            BackgroundColor3 = T.ACCENT,
+            Name                   = "HeadLine",
+            Position               = UDim2.fromOffset(0, HEAD),
+            Size                   = UDim2.new(1, 0, 0, 1),
+            BackgroundColor3       = T.ACCENT,
             BackgroundTransparency = 0.35,
-            BorderSizePixel = 0,
-            ZIndex          = 3,
+            BorderSizePixel        = 0,
+            ZIndex                 = 3,
         }, panel)
 
         local body = new("ScrollingFrame", {
-            Name            = "Body",
-            Position        = UDim2.fromOffset(0, HEAD + 1),
-            Size            = UDim2.new(1, 0, 1, -(HEAD + 1)),
+            Name                 = "Body",
+            Position             = UDim2.fromOffset(0, HEAD + 1),
+            Size                 = UDim2.new(1, 0, 1, -(HEAD + 1)),
             BackgroundTransparency = 1,
-            BorderSizePixel = 0,
-            ScrollBarThickness = 2,
+            BorderSizePixel      = 0,
+            ScrollBarThickness   = 2,
             ScrollBarImageColor3 = T.BORDER,
-            CanvasSize      = UDim2.new(0, 0, 0, 0),
-            AutomaticCanvasSize = Enum.AutomaticSize.Y,
-            ScrollingDirection = Enum.ScrollingDirection.Y,
-            ElasticBehavior = Enum.ElasticBehavior.Never,
-            ZIndex          = 2,
+            CanvasSize           = UDim2.new(0, 0, 0, 0),
+            AutomaticCanvasSize  = Enum.AutomaticSize.Y,
+            ScrollingDirection   = Enum.ScrollingDirection.Y,
+            ElasticBehavior      = Enum.ElasticBehavior.Never,
+            ZIndex               = 2,
         }, panel)
         new("UIListLayout", {
             FillDirection       = Enum.FillDirection.Vertical,
@@ -659,10 +894,10 @@ function Silent.build(container, T, H, ctx)
             Padding             = UDim.new(0, SECTION_GAP),
         }, body)
         new("UIPadding", {
-            PaddingLeft    = UDim.new(0, BODY_PAD_X),
-            PaddingRight   = UDim.new(0, BODY_PAD_X),
-            PaddingTop     = UDim.new(0, BODY_PAD_TOP),
-            PaddingBottom  = UDim.new(0, BODY_PAD_BOTTOM),
+            PaddingLeft   = UDim.new(0, BODY_PAD_X),
+            PaddingRight  = UDim.new(0, BODY_PAD_X),
+            PaddingTop    = UDim.new(0, BODY_PAD_TOP),
+            PaddingBottom = UDim.new(0, BODY_PAD_BOTTOM),
         }, body)
         bodies[def.id] = body
     end
@@ -671,9 +906,6 @@ function Silent.build(container, T, H, ctx)
         ctx.Win.CombatSilent = bodies.Main
     end
 
-    ---------------------------------------------------------------------
-    -- HINT sync
-    ---------------------------------------------------------------------
     local function keyLabel()
         local k = api:Get("Key")
         if k == nil or k == Enum.KeyCode.Unknown then
@@ -721,37 +953,34 @@ function Silent.build(container, T, H, ctx)
         end
     end)
 
-    ---------------------------------------------------------------------
-    -- CONTROLS (switch, dropdown, slider, keybind) — identical to trigger.lua
-    ---------------------------------------------------------------------
     local dragSlider = nil
     local listening  = nil
 
     local function makeSwitch(row, startOn, onChange)
         local on = startOn
         local track = new("TextButton", {
-            AutoButtonColor = false,
-            Text            = "",
-            AnchorPoint     = Vector2.new(1, 0.5),
-            Position        = UDim2.new(1, 0, 0.5, 0),
-            Size            = UDim2.fromOffset(38, 20),
+            AutoButtonColor  = false,
+            Text             = "",
+            AnchorPoint      = Vector2.new(1, 0.5),
+            Position         = UDim2.new(1, 0, 0.5, 0),
+            Size             = UDim2.fromOffset(38, 20),
             BackgroundColor3 = T.CLUSTER_BG,
-            BorderSizePixel = 0,
+            BorderSizePixel  = 0,
         }, row)
         corner(track, 100)
         stroke(track, T.BORDER, 1, 0)
         local knob = new("Frame", {
-            AnchorPoint     = Vector2.new(0, 0.5),
-            Position        = UDim2.new(0, 3, 0.5, 0),
-            Size            = UDim2.fromOffset(14, 14),
+            AnchorPoint      = Vector2.new(0, 0.5),
+            Position         = UDim2.new(0, 3, 0.5, 0),
+            Size             = UDim2.fromOffset(14, 14),
             BackgroundColor3 = T.DIM_TEXT,
-            BorderSizePixel = 0,
+            BorderSizePixel  = 0,
         }, track)
         corner(knob, 100)
         local function paint(animate)
-            local pos       = UDim2.new(0, 3, 0.5, 0)
-            local trackCol  = T.CLUSTER_BG
-            local knobCol   = T.DIM_TEXT
+            local pos      = UDim2.new(0, 3, 0.5, 0)
+            local trackCol = T.CLUSTER_BG
+            local knobCol  = T.DIM_TEXT
             if on then
                 pos      = UDim2.new(0, 21, 0.5, 0)
                 trackCol = T.JOIN_BG
@@ -773,48 +1002,260 @@ function Silent.build(container, T, H, ctx)
         end)
     end
 
+    -- small inline bool row (Filled toggle etc.)
+    local function makeBoolRow(parent, order, bspec)
+        local row = new("Frame", {
+            Name                   = bspec.name .. "Row",
+            LayoutOrder            = order,
+            Size                   = UDim2.new(1, 0, 0, ROW_H),
+            BackgroundTransparency = 1,
+            BorderSizePixel        = 0,
+        }, parent)
+        label(row, bspec.name, UDim2.fromOffset(0, 0), UDim2.new(1, -56, 1, 0),
+            Enum.Font.GothamMedium, 12, T.ICON)
+        makeSwitch(row, api:Get(bspec.key) and true or false, function(on)
+            api:Set(bspec.key, on)
+        end)
+    end
+
+    -- small color swatch row (opens a simple RGB slider popup inside the box)
+    local function makeColorRow(parent, order, cspec)
+        local function clamp01(v)
+            return math.clamp(v, 0, 1)
+        end
+
+        local row = new("Frame", {
+            Name                   = cspec.name .. "ColorRow",
+            LayoutOrder            = order,
+            Size                   = UDim2.new(1, 0, 0, 0),
+            AutomaticSize          = Enum.AutomaticSize.Y,
+            BackgroundTransparency = 1,
+            BorderSizePixel        = 0,
+            ClipsDescendants       = true,
+        }, parent)
+
+        local headerRow = new("Frame", {
+            Name                   = "Header",
+            Size                   = UDim2.new(1, 0, 0, ROW_H),
+            BackgroundTransparency = 1,
+            BorderSizePixel        = 0,
+        }, row)
+        label(headerRow, cspec.name, UDim2.fromOffset(0, 0), UDim2.new(1, -50, 1, 0),
+            Enum.Font.GothamMedium, 12, T.ICON)
+
+        local swatch = new("TextButton", {
+            AutoButtonColor  = false,
+            Text             = "",
+            AnchorPoint      = Vector2.new(1, 0.5),
+            Position         = UDim2.new(1, 0, 0.5, 0),
+            Size             = UDim2.fromOffset(44, 20),
+            BackgroundColor3 = api:Get(cspec.key),
+            BorderSizePixel  = 0,
+        }, headerRow)
+        corner(swatch, 4)
+        stroke(swatch, T.BORDER, 1, 0)
+
+        -- inline R G B sliders that appear below when swatch is clicked
+        local expanded = false
+        local rgbArea  = new("Frame", {
+            Name                   = "RGB",
+            Position               = UDim2.fromOffset(0, ROW_H + 4),
+            Size                   = UDim2.new(1, 0, 0, 3 * SLIDER_H + 8),
+            BackgroundTransparency = 1,
+            BorderSizePixel        = 0,
+            Visible                = false,
+        }, row)
+        new("UIListLayout", {
+            FillDirection       = Enum.FillDirection.Vertical,
+            HorizontalAlignment = Enum.HorizontalAlignment.Center,
+            SortOrder           = Enum.SortOrder.LayoutOrder,
+            Padding             = UDim.new(0, 4),
+        }, rgbArea)
+
+        local channels = { "R", "G", "B" }
+        local fills    = {}
+        local knobs    = {}
+        local valLbls  = {}
+
+        local function getCurrentRGB()
+            local c = api:Get(cspec.key)
+            return c.R, c.G, c.B
+        end
+
+        local function rebuildColor(r, g, b)
+            local col = Color3.new(clamp01(r), clamp01(g), clamp01(b))
+            api:Set(cspec.key, col)
+            swatch.BackgroundColor3 = col
+        end
+
+        local function refreshBars()
+            local r, g, b = getCurrentRGB()
+            local vals = { r, g, b }
+            for i = 1, 3 do
+                local fr = vals[i]
+                fills[i].Size     = UDim2.new(fr, 0, 1, 0)
+                knobs[i].Position = UDim2.new(fr, 0, 0.5, 0)
+                valLbls[i].Text   = tostring(math.floor(vals[i] * 255 + 0.5))
+            end
+        end
+
+        local activeChannel = nil
+
+        for ci = 1, 3 do
+            local ch   = channels[ci]
+            local chRow = new("Frame", {
+                LayoutOrder            = ci,
+                Size                   = UDim2.new(1, 0, 0, SLIDER_H),
+                BackgroundTransparency = 1,
+                BorderSizePixel        = 0,
+            }, rgbArea)
+            label(chRow, ch, UDim2.fromOffset(0, 0), UDim2.new(0, 14, 0, 18),
+                Enum.Font.GothamBold, 12, T.TEXT_COLOR)
+            local vl = label(chRow, "255", UDim2.new(0, 14, 0, 0), UDim2.new(1, -14, 0, 18),
+                Enum.Font.GothamMedium, 12, T.DIM_TEXT, Enum.TextXAlignment.Right)
+            valLbls[ci] = vl
+
+            local track = new("Frame", {
+                Position         = UDim2.fromOffset(3, 27),
+                Size             = UDim2.new(1, -6, 0, 6),
+                BackgroundColor3 = T.BORDER,
+                BorderSizePixel  = 0,
+            }, chRow)
+            corner(track, 3)
+            local fill = new("Frame", {
+                Size             = UDim2.new(1, 0, 1, 0),
+                BackgroundColor3 = T.ACCENT,
+                BorderSizePixel  = 0,
+            }, track)
+            corner(fill, 3)
+            fills[ci] = fill
+            local knob = new("Frame", {
+                AnchorPoint      = Vector2.new(0.5, 0.5),
+                Position         = UDim2.new(1, 0, 0.5, 0),
+                Size             = UDim2.fromOffset(6, 14),
+                BackgroundColor3 = T.ICON_HOVER,
+                BorderSizePixel  = 0,
+                ZIndex           = 2,
+            }, track)
+            corner(knob, 2)
+            knobs[ci] = knob
+            local hitArea = new("TextButton", {
+                AutoButtonColor    = false,
+                Text               = "",
+                Position           = UDim2.fromOffset(0, 18),
+                Size               = UDim2.new(1, 0, 0, 20),
+                BackgroundTransparency = 1,
+                BorderSizePixel    = 0,
+                ZIndex             = 3,
+            }, chRow)
+
+            local idx = ci
+            hitArea.InputBegan:Connect(function(input)
+                if input.UserInputType == Enum.UserInputType.MouseButton1
+                    or input.UserInputType == Enum.UserInputType.Touch then
+                    activeChannel = idx
+                    local w = track.AbsoluteSize.X
+                    if w > 0 then
+                        local fr = math.clamp((input.Position.X - track.AbsolutePosition.X) / w, 0, 1)
+                        local r, g, b = getCurrentRGB()
+                        local vals    = { r, g, b }
+                        vals[idx]     = fr
+                        rebuildColor(vals[1], vals[2], vals[3])
+                        refreshBars()
+                    end
+                end
+            end)
+        end
+
+        conns[#conns + 1] = UserInputService.InputChanged:Connect(function(input)
+            if not activeChannel then
+                return
+            end
+            if input.UserInputType == Enum.UserInputType.MouseMovement
+                or input.UserInputType == Enum.UserInputType.Touch then
+                local idx   = activeChannel
+                local track = rgbArea:GetChildren()[idx]:FindFirstChildOfClass("Frame")
+                if track then
+                    local w = track.AbsoluteSize.X
+                    if w > 0 then
+                        local fr = math.clamp((input.Position.X - track.AbsolutePosition.X) / w, 0, 1)
+                        local r, g, b = getCurrentRGB()
+                        local vals    = { r, g, b }
+                        vals[idx]     = fr
+                        rebuildColor(vals[1], vals[2], vals[3])
+                        refreshBars()
+                    end
+                end
+            end
+        end)
+        conns[#conns + 1] = UserInputService.InputEnded:Connect(function(input)
+            if input.UserInputType == Enum.UserInputType.MouseButton1
+                or input.UserInputType == Enum.UserInputType.Touch then
+                activeChannel = nil
+            end
+        end)
+
+        swatch.Activated:Connect(function()
+            expanded = not expanded
+            if expanded then
+                refreshBars()
+                rgbArea.Visible = true
+                TweenService:Create(row, FAST, {
+                    Size = UDim2.new(1, 0, 0, ROW_H + 4 + 3 * SLIDER_H + 8),
+                }):Play()
+            else
+                rgbArea.Visible = false
+                TweenService:Create(row, FAST, {
+                    Size = UDim2.new(1, 0, 0, ROW_H),
+                }):Play()
+            end
+        end)
+
+        refreshBars()
+    end
+
     local function makeDropdown(parent, order, title, options, getValue, setValue)
         local R      = { open = false }
         local listH  = #options * OPT_H + 6
         R.item = new("Frame", {
-            Name            = title .. "Row",
-            LayoutOrder     = order,
-            Size            = UDim2.new(1, 0, 0, ROW_H),
+            Name                   = title .. "Row",
+            LayoutOrder            = order,
+            Size                   = UDim2.new(1, 0, 0, ROW_H),
             BackgroundTransparency = 1,
-            BorderSizePixel = 0,
-            ClipsDescendants = true,
+            BorderSizePixel        = 0,
+            ClipsDescendants       = true,
         }, parent)
         label(R.item, title, UDim2.fromOffset(0, 0), UDim2.new(1, -(DD_W + 8), 0, ROW_H),
             Enum.Font.GothamMedium, 12, T.ICON)
         local btn = new("TextButton", {
-            AutoButtonColor = false,
-            Text            = "",
-            AnchorPoint     = Vector2.new(1, 0),
-            Position        = UDim2.new(1, 0, 0, 0),
-            Size            = UDim2.fromOffset(DD_W, ROW_H),
+            AutoButtonColor  = false,
+            Text             = "",
+            AnchorPoint      = Vector2.new(1, 0),
+            Position         = UDim2.new(1, 0, 0, 0),
+            Size             = UDim2.fromOffset(DD_W, ROW_H),
             BackgroundColor3 = T.CLUSTER_BG,
-            BorderSizePixel = 0,
+            BorderSizePixel  = 0,
         }, R.item)
         corner(btn, 5)
         stroke(btn, T.BORDER, 1, 0)
         local valLbl = label(btn, "", UDim2.fromOffset(10, 0), UDim2.new(1, -30, 1, 0),
             Enum.Font.GothamMedium, 12, T.ICON_HOVER)
         local arrow = new("Frame", {
-            AnchorPoint     = Vector2.new(0.5, 0.5),
-            Position        = UDim2.new(1, -15, 0.5, 0),
-            Size            = UDim2.fromOffset(12, 12),
+            AnchorPoint            = Vector2.new(0.5, 0.5),
+            Position               = UDim2.new(1, -15, 0.5, 0),
+            Size                   = UDim2.fromOffset(12, 12),
             BackgroundTransparency = 1,
-            BorderSizePixel = 0,
+            BorderSizePixel        = 0,
         }, btn)
         local arms = {}
         local function addArm(x, rot)
             local a = new("Frame", {
-                AnchorPoint     = Vector2.new(0.5, 0.5),
-                Position        = UDim2.new(0.5, x, 0.5, 0),
-                Size            = UDim2.fromOffset(7, 2),
-                Rotation        = rot,
+                AnchorPoint      = Vector2.new(0.5, 0.5),
+                Position         = UDim2.new(0.5, x, 0.5, 0),
+                Size             = UDim2.fromOffset(7, 2),
+                Rotation         = rot,
                 BackgroundColor3 = T.DIM_TEXT,
-                BorderSizePixel = 0,
+                BorderSizePixel  = 0,
             }, arrow)
             corner(a, 1)
             arms[#arms + 1] = a
@@ -847,10 +1288,10 @@ function Silent.build(container, T, H, ctx)
             TweenService:Create(btn, FAST, { BackgroundColor3 = T.CLUSTER_BG }):Play()
         end)
         local list = new("Frame", {
-            Position        = UDim2.fromOffset(0, ROW_H + 4),
-            Size            = UDim2.new(1, 0, 0, listH),
+            Position         = UDim2.fromOffset(0, ROW_H + 4),
+            Size             = UDim2.new(1, 0, 0, listH),
             BackgroundColor3 = T.CLUSTER_BG,
-            BorderSizePixel = 0,
+            BorderSizePixel  = 0,
         }, R.item)
         corner(list, 5)
         stroke(list, T.BORDER, 1, 0)
@@ -880,13 +1321,13 @@ function Silent.build(container, T, H, ctx)
         end
         for i = 1, #options do
             local ob = new("TextButton", {
-                AutoButtonColor = false,
-                Text            = "",
-                Position        = UDim2.fromOffset(3, 3 + (i - 1) * OPT_H),
-                Size            = UDim2.new(1, -6, 0, OPT_H - 2),
-                BackgroundColor3 = T.HOVER_GREY,
+                AutoButtonColor    = false,
+                Text               = "",
+                Position           = UDim2.fromOffset(3, 3 + (i - 1) * OPT_H),
+                Size               = UDim2.new(1, -6, 0, OPT_H - 2),
+                BackgroundColor3   = T.HOVER_GREY,
                 BackgroundTransparency = 1,
-                BorderSizePixel = 0,
+                BorderSizePixel    = 0,
             }, list)
             corner(ob, 4)
             label(ob, options[i], UDim2.fromOffset(10, 0), UDim2.new(1, -20, 1, 0),
@@ -918,53 +1359,53 @@ function Silent.build(container, T, H, ctx)
     local function makeSlider(parent, order, spec)
         local SL = {}
         SL.row = new("Frame", {
-            Name            = spec.name .. "Slider",
-            LayoutOrder     = order,
-            Size            = UDim2.new(1, 0, 0, SLIDER_H),
+            Name                   = spec.name .. "Slider",
+            LayoutOrder            = order,
+            Size                   = UDim2.new(1, 0, 0, SLIDER_H),
             BackgroundTransparency = 1,
-            BorderSizePixel = 0,
+            BorderSizePixel        = 0,
         }, parent)
         label(SL.row, spec.name, UDim2.fromOffset(0, 0), UDim2.new(0.6, 0, 0, 18),
             Enum.Font.GothamMedium, 12, T.TEXT_COLOR)
         local valLbl = label(SL.row, "", UDim2.new(0.6, 0, 0, 0), UDim2.new(0.4, 0, 0, 18),
             Enum.Font.GothamMedium, 12, T.DIM_TEXT, Enum.TextXAlignment.Right)
         local track = new("Frame", {
-            Position        = UDim2.fromOffset(3, 27),
-            Size            = UDim2.new(1, -6, 0, 6),
+            Position         = UDim2.fromOffset(3, 27),
+            Size             = UDim2.new(1, -6, 0, 6),
             BackgroundColor3 = T.BORDER,
-            BorderSizePixel = 0,
+            BorderSizePixel  = 0,
         }, SL.row)
         corner(track, 3)
         local fill = new("Frame", {
-            Size            = UDim2.new(0, 0, 1, 0),
+            Size             = UDim2.new(0, 0, 1, 0),
             BackgroundColor3 = T.ACCENT,
-            BorderSizePixel = 0,
+            BorderSizePixel  = 0,
         }, track)
         corner(fill, 3)
         local knob = new("Frame", {
-            AnchorPoint     = Vector2.new(0.5, 0.5),
-            Position        = UDim2.new(0, 0, 0.5, 0),
-            Size            = UDim2.fromOffset(6, 14),
+            AnchorPoint      = Vector2.new(0.5, 0.5),
+            Position         = UDim2.new(0, 0, 0.5, 0),
+            Size             = UDim2.fromOffset(6, 14),
             BackgroundColor3 = T.ICON_HOVER,
-            BorderSizePixel = 0,
-            ZIndex          = 2,
+            BorderSizePixel  = 0,
+            ZIndex           = 2,
         }, track)
         corner(knob, 2)
         local hit = new("TextButton", {
-            AutoButtonColor = false,
-            Text            = "",
-            Position        = UDim2.fromOffset(0, 18),
-            Size            = UDim2.new(1, 0, 0, 20),
+            AutoButtonColor    = false,
+            Text               = "",
+            Position           = UDim2.fromOffset(0, 18),
+            Size               = UDim2.new(1, 0, 0, 20),
             BackgroundTransparency = 1,
-            BorderSizePixel = 0,
-            ZIndex          = 3,
+            BorderSizePixel    = 0,
+            ZIndex             = 3,
         }, SL.row)
         function SL.refresh()
             local v  = api:Get(spec.key)
             local fr = (v - spec.min) / (spec.max - spec.min)
-            fill.Size      = UDim2.new(fr, 0, 1, 0)
-            knob.Position  = UDim2.new(fr, 0, 0.5, 0)
-            valLbl.Text    = string.format(spec.fmt, v)
+            fill.Size     = UDim2.new(fr, 0, 1, 0)
+            knob.Position = UDim2.new(fr, 0, 0.5, 0)
+            valLbl.Text   = string.format(spec.fmt, v)
         end
         function SL.setFromX(px)
             local w = track.AbsoluteSize.X
@@ -1010,19 +1451,19 @@ function Silent.build(container, T, H, ctx)
 
     local function buildSection(body, def, order)
         local outer = new("Frame", {
-            Name            = def.id .. "Section",
-            LayoutOrder     = order,
-            Size            = UDim2.new(1, 0, 0, 0),
-            AutomaticSize   = Enum.AutomaticSize.Y,
+            Name                   = def.id .. "Section",
+            LayoutOrder            = order,
+            Size                   = UDim2.new(1, 0, 0, 0),
+            AutomaticSize          = Enum.AutomaticSize.Y,
             BackgroundTransparency = 1,
-            BorderSizePixel = 0,
+            BorderSizePixel        = 0,
         }, body)
         local sec = new("Frame", {
-            Name            = "Content",
-            Size            = UDim2.new(1, 0, 0, 0),
-            AutomaticSize   = Enum.AutomaticSize.Y,
+            Name                   = "Content",
+            Size                   = UDim2.new(1, 0, 0, 0),
+            AutomaticSize          = Enum.AutomaticSize.Y,
             BackgroundTransparency = 1,
-            BorderSizePixel = 0,
+            BorderSizePixel        = 0,
         }, outer)
         new("UIListLayout", {
             FillDirection       = Enum.FillDirection.Vertical,
@@ -1030,17 +1471,19 @@ function Silent.build(container, T, H, ctx)
             SortOrder           = Enum.SortOrder.LayoutOrder,
             Padding             = UDim.new(0, 12),
         }, sec)
+
         local n = 0
         local function nextOrder()
             n = n + 1
             return n
         end
+
         local head = new("Frame", {
-            Name            = "Header",
-            LayoutOrder     = nextOrder(),
-            Size            = UDim2.new(1, 0, 0, HEADER_H),
+            Name                   = "Header",
+            LayoutOrder            = nextOrder(),
+            Size                   = UDim2.new(1, 0, 0, HEADER_H),
             BackgroundTransparency = 1,
-            BorderSizePixel = 0,
+            BorderSizePixel        = 0,
         }, sec)
         label(head, def.title, UDim2.fromOffset(2, 0), UDim2.new(1, -56, 1, 0),
             Enum.Font.GothamBold, 14, T.TEXT_COLOR)
@@ -1052,23 +1495,24 @@ function Silent.build(container, T, H, ctx)
         end
 
         local hasBox = def.keybind or def.mode or def.enums or def.sliders
-        local box    = nil
+            or def.colorpick or def.boolrow
+        local box = nil
         if hasBox then
             box = new("Frame", {
-                Name            = "Settings",
-                LayoutOrder     = nextOrder(),
-                Size            = UDim2.new(1, 0, 0, 0),
-                AutomaticSize   = Enum.AutomaticSize.Y,
-                BackgroundColor3 = T.WELL,
-                BorderSizePixel = 0,
+                Name                   = "Settings",
+                LayoutOrder            = nextOrder(),
+                Size                   = UDim2.new(1, 0, 0, 0),
+                AutomaticSize          = Enum.AutomaticSize.Y,
+                BackgroundColor3       = T.WELL,
+                BorderSizePixel        = 0,
             }, sec)
             corner(box, 6)
             stroke(box, T.BORDER, 1, 0)
             new("UIPadding", {
-                PaddingLeft    = UDim.new(0, BOX_PAD),
-                PaddingRight   = UDim.new(0, BOX_PAD),
-                PaddingTop     = UDim.new(0, BOX_PAD),
-                PaddingBottom  = UDim.new(0, BOX_PAD),
+                PaddingLeft   = UDim.new(0, BOX_PAD),
+                PaddingRight  = UDim.new(0, BOX_PAD),
+                PaddingTop    = UDim.new(0, BOX_PAD),
+                PaddingBottom = UDim.new(0, BOX_PAD),
             }, box)
             new("UIListLayout", {
                 FillDirection       = Enum.FillDirection.Vertical,
@@ -1076,6 +1520,7 @@ function Silent.build(container, T, H, ctx)
                 SortOrder           = Enum.SortOrder.LayoutOrder,
                 Padding             = UDim.new(0, BOX_GAP),
             }, box)
+
             local bn = 0
             local function boxOrder()
                 bn = bn + 1
@@ -1084,26 +1529,26 @@ function Silent.build(container, T, H, ctx)
 
             if def.keybind then
                 local kr = new("Frame", {
-                    Name            = "KeybindRow",
-                    LayoutOrder     = boxOrder(),
-                    Size            = UDim2.new(1, 0, 0, ROW_H),
+                    Name                   = "KeybindRow",
+                    LayoutOrder            = boxOrder(),
+                    Size                   = UDim2.new(1, 0, 0, ROW_H),
                     BackgroundTransparency = 1,
-                    BorderSizePixel = 0,
+                    BorderSizePixel        = 0,
                 }, box)
                 label(kr, "Keybind", UDim2.fromOffset(0, 0), UDim2.new(1, -(DD_W + 8), 1, 0),
                     Enum.Font.GothamMedium, 12, T.ICON)
                 local keyBtn = new("TextButton", {
-                    AutoButtonColor = false,
-                    AnchorPoint     = Vector2.new(1, 0),
-                    Position        = UDim2.new(1, 0, 0, 0),
-                    Size            = UDim2.fromOffset(DD_W, ROW_H),
+                    AutoButtonColor  = false,
+                    AnchorPoint      = Vector2.new(1, 0),
+                    Position         = UDim2.new(1, 0, 0, 0),
+                    Size             = UDim2.fromOffset(DD_W, ROW_H),
                     BackgroundColor3 = T.CLUSTER_BG,
-                    BorderSizePixel = 0,
-                    Font            = Enum.Font.GothamMedium,
-                    TextSize        = 12,
-                    TextColor3      = T.ICON_HOVER,
-                    Text            = keyLabel(),
-                    TextTruncate    = Enum.TextTruncate.AtEnd,
+                    BorderSizePixel  = 0,
+                    Font             = Enum.Font.GothamMedium,
+                    TextSize         = 12,
+                    TextColor3       = T.ICON_HOVER,
+                    Text             = keyLabel(),
+                    TextTruncate     = Enum.TextTruncate.AtEnd,
                 }, kr)
                 corner(keyBtn, 5)
                 stroke(keyBtn, T.BORDER, 1, 0)
@@ -1115,15 +1560,15 @@ function Silent.build(container, T, H, ctx)
                 end)
                 keyBtn.Activated:Connect(function()
                     if listening == keyBtn then
-                        listening       = nil
-                        keyBtn.Text     = keyLabel()
+                        listening    = nil
+                        keyBtn.Text  = keyLabel()
                         return
                     end
                     if listening then
-                        listening.Text  = keyLabel()
+                        listening.Text = keyLabel()
                     end
-                    listening       = keyBtn
-                    keyBtn.Text     = "Press a key..."
+                    listening   = keyBtn
+                    keyBtn.Text = "Press a key..."
                 end)
             end
 
@@ -1149,6 +1594,14 @@ function Silent.build(container, T, H, ctx)
                             api:Set(e.key, v)
                         end)
                 end
+            end
+
+            if def.boolrow then
+                makeBoolRow(box, boxOrder(), def.boolrow)
+            end
+
+            if def.colorpick then
+                makeColorRow(box, boxOrder(), def.colorpick)
             end
 
             if def.sliders then
@@ -1180,7 +1633,9 @@ function Silent.build(container, T, H, ctx)
                     end
                     local y    = (outer.AbsolutePosition.Y - body.AbsolutePosition.Y) / sc + body.CanvasPosition.Y - 10
                     local maxY = math.max(0, (body.AbsoluteCanvasSize.Y - body.AbsoluteWindowSize.Y) / sc)
-                    TweenService:Create(body, SMOOTH, { CanvasPosition = Vector2.new(0, math.clamp(y, 0, maxY)) }):Play()
+                    TweenService:Create(body, SMOOTH, {
+                        CanvasPosition = Vector2.new(0, math.clamp(y, 0, maxY)),
+                    }):Play()
                     local st = nil
                     if box then
                         st = box:FindFirstChildOfClass("UIStroke")
@@ -1192,11 +1647,11 @@ function Silent.build(container, T, H, ctx)
                             { Color = T.BORDER, Thickness = 1 }):Play()
                     else
                         local flash = new("Frame", {
-                            Size            = UDim2.new(1, 0, 0, HEADER_H),
-                            BackgroundColor3 = T.ACCENT,
+                            Size                   = UDim2.new(1, 0, 0, HEADER_H),
+                            BackgroundColor3       = T.ACCENT,
                             BackgroundTransparency = 0.7,
-                            BorderSizePixel = 0,
-                            ZIndex          = 5,
+                            BorderSizePixel        = 0,
+                            ZIndex                 = 5,
                         }, outer)
                         corner(flash, 6)
                         local tw = TweenService:Create(flash,
@@ -1212,7 +1667,6 @@ function Silent.build(container, T, H, ctx)
         end
     end
 
-    -- build all sections with dividers
     do
         local orders = {}
         local first  = {}
@@ -1223,12 +1677,12 @@ function Silent.build(container, T, H, ctx)
             if first[def.panel] then
                 orders[def.panel] = orders[def.panel] + 1
                 new("Frame", {
-                    Name            = "Divider",
-                    LayoutOrder     = orders[def.panel],
-                    Size            = UDim2.new(1, 0, 0, 1),
-                    BackgroundColor3 = T.ACCENT,
+                    Name                   = "Divider",
+                    LayoutOrder            = orders[def.panel],
+                    Size                   = UDim2.new(1, 0, 0, 1),
+                    BackgroundColor3       = T.ACCENT,
                     BackgroundTransparency = 0.45,
-                    BorderSizePixel = 0,
+                    BorderSizePixel        = 0,
                 }, pbody)
             end
             first[def.panel]  = true
