@@ -1,15 +1,10 @@
 -- silent.lua  (Combat tab > Silent page)
 -- ASCII only, conservative syntax (no += and no continue).
 --
--- Features:
---   Method    : Normal (mouse.Hit hook) | Raycast (camera raycast + confirm)
---   Hit Part  : Head, HumanoidRootPart, Torso, UpperTorso, RightUpperArm, LeftUpperArm,
---               RightLowerArm, LeftLowerArm, RightHand, LeftHand,
---               RightUpperLeg, LeftUpperLeg, RightLowerLeg, LeftLowerLeg, RightFoot, LeftFoot
---   FOV Shape : Circle | Square  +  Show FOV (color, thickness, filled, opacity)
---   Checks    : Team, FF, Health, Knocked, Distance Min/Max
---   Tuning    : FOV Radius, Head Offset, Prediction X (1-20), Prediction Y (1-20), Hitchance (1-100)
---   Mode      : Hold | Toggle | Always  +  Keybind
+-- Changes from last version:
+--   - ShowFOV = false at start
+--   - Raycast method fixed: casts toward target, confirms first hit IS the target char
+--   - Sticky Aim: once locked onto a player, stays on them until they die / leave FOV / leave game
 
 local CONFIG = {
     Enabled         = false,
@@ -18,11 +13,12 @@ local CONFIG = {
     Method          = "Normal",
     HitPart         = "HumanoidRootPart",
     FOVShape        = "Circle",
-    ShowFOV         = true,
+    ShowFOV         = false,       -- off by default
     FOVColor        = Color3.fromRGB(255, 60, 60),
     FOVThickness    = 1,
     FOVFilled       = false,
     FOVOpacity      = 0.8,
+    StickyAim       = false,
     TeamCheck       = true,
     ForceFieldCheck = true,
     HealthCheck     = false,
@@ -77,6 +73,7 @@ local ENUMS = {
 local BOOLS = {
     Enabled         = true,
     ShowFOV         = true,
+    StickyAim       = true,
     TeamCheck       = true,
     ForceFieldCheck = true,
     HealthCheck     = true,
@@ -94,24 +91,23 @@ local KEY_SHORT = {
     Nine         = "9",      Return       = "Enter", Backquote = "`",
 }
 
--- part fallback priority lists (R15 / R6 names)
 local PART_FALLBACKS = {
-    HumanoidRootPart = { "HumanoidRootPart", "Torso", "UpperTorso" },
-    Head             = { "Head" },
-    Torso            = { "UpperTorso", "Torso", "HumanoidRootPart" },
-    UpperTorso       = { "UpperTorso", "Torso", "HumanoidRootPart" },
-    RightUpperArm    = { "RightUpperArm", "Right Arm", "HumanoidRootPart" },
-    LeftUpperArm     = { "LeftUpperArm", "Left Arm", "HumanoidRootPart" },
-    RightLowerArm    = { "RightLowerArm", "Right Arm", "HumanoidRootPart" },
-    LeftLowerArm     = { "LeftLowerArm", "Left Arm", "HumanoidRootPart" },
-    RightHand        = { "RightHand", "Right Arm", "HumanoidRootPart" },
-    LeftHand         = { "LeftHand", "Left Arm", "HumanoidRootPart" },
-    RightUpperLeg    = { "RightUpperLeg", "Right Leg", "HumanoidRootPart" },
-    LeftUpperLeg     = { "LeftUpperLeg", "Left Leg", "HumanoidRootPart" },
-    RightLowerLeg    = { "RightLowerLeg", "Right Leg", "HumanoidRootPart" },
-    LeftLowerLeg     = { "LeftLowerLeg", "Left Leg", "HumanoidRootPart" },
-    RightFoot        = { "RightFoot", "Right Leg", "HumanoidRootPart" },
-    LeftFoot         = { "LeftFoot", "Left Leg", "HumanoidRootPart" },
+    HumanoidRootPart = { "HumanoidRootPart", "Torso",      "UpperTorso"      },
+    Head             = { "Head"                                                },
+    Torso            = { "UpperTorso",        "Torso",      "HumanoidRootPart" },
+    UpperTorso       = { "UpperTorso",        "Torso",      "HumanoidRootPart" },
+    RightUpperArm    = { "RightUpperArm",     "Right Arm",  "HumanoidRootPart" },
+    LeftUpperArm     = { "LeftUpperArm",      "Left Arm",   "HumanoidRootPart" },
+    RightLowerArm    = { "RightLowerArm",     "Right Arm",  "HumanoidRootPart" },
+    LeftLowerArm     = { "LeftLowerArm",      "Left Arm",   "HumanoidRootPart" },
+    RightHand        = { "RightHand",         "Right Arm",  "HumanoidRootPart" },
+    LeftHand         = { "LeftHand",          "Left Arm",   "HumanoidRootPart" },
+    RightUpperLeg    = { "RightUpperLeg",     "Right Leg",  "HumanoidRootPart" },
+    LeftUpperLeg     = { "LeftUpperLeg",      "Left Leg",   "HumanoidRootPart" },
+    RightLowerLeg    = { "RightLowerLeg",     "Right Leg",  "HumanoidRootPart" },
+    LeftLowerLeg     = { "LeftLowerLeg",      "Left Leg",   "HumanoidRootPart" },
+    RightFoot        = { "RightFoot",         "Right Leg",  "HumanoidRootPart" },
+    LeftFoot         = { "LeftFoot",          "Left Leg",   "HumanoidRootPart" },
 }
 
 ---------------------------------------------------------------------
@@ -134,49 +130,46 @@ local function createSilentAim(userOpts)
     local armed          = false
     local hitOverride    = nil
     local targetOverride = nil
+    local stickyPlayer   = nil   -- sticky aim: locked player reference
     local conns          = {}
     local stateCbs       = {}
     local lastNote       = ""
 
-    -- FOV circle/square drawn with Drawing API
-    local fovDrawing = nil
-    do
-        local ok, d = pcall(function()
-            local circ = Drawing.new("Circle")
-            circ.Visible   = false
-            circ.Color     = S.FOVColor
-            circ.Thickness = S.FOVThickness
-            circ.Filled    = S.FOVFilled
-            circ.Transparency = 1 - S.FOVOpacity
-            circ.NumSides  = 64
-            circ.Radius    = S.FOVRadius
-            return circ
-        end)
-        if ok then
-            fovDrawing = d
-        end
-    end
-
+    -- FOV drawings
+    local fovCircle = nil
     local fovSquare = nil
     do
-        local ok, d = pcall(function()
-            local sq = Drawing.new("Square")
-            sq.Visible      = false
-            sq.Color        = S.FOVColor
-            sq.Thickness    = S.FOVThickness
-            sq.Filled       = S.FOVFilled
-            sq.Transparency = 1 - S.FOVOpacity
-            return sq
+        local ok1, c = pcall(function()
+            local d           = Drawing.new("Circle")
+            d.Visible         = false
+            d.Color           = S.FOVColor
+            d.Thickness       = S.FOVThickness
+            d.Filled          = S.FOVFilled
+            d.Transparency    = 1 - S.FOVOpacity
+            d.NumSides        = 64
+            d.Radius          = S.FOVRadius
+            return d
         end)
-        if ok then
-            fovSquare = d
+        if ok1 then
+            fovCircle = c
+        end
+        local ok2, q = pcall(function()
+            local d           = Drawing.new("Square")
+            d.Visible         = false
+            d.Color           = S.FOVColor
+            d.Thickness       = S.FOVThickness
+            d.Filled          = S.FOVFilled
+            d.Transparency    = 1 - S.FOVOpacity
+            return d
+        end)
+        if ok2 then
+            fovSquare = q
         end
     end
 
     local function updateFovDraw(mousePos)
-        -- hide both first
-        if fovDrawing then
-            fovDrawing.Visible = false
+        if fovCircle then
+            fovCircle.Visible = false
         end
         if fovSquare then
             fovSquare.Visible = false
@@ -189,22 +182,22 @@ local function createSilentAim(userOpts)
         local th  = S.FOVThickness
         local fil = S.FOVFilled
         local tr  = 1 - S.FOVOpacity
-        if S.FOVShape == "Circle" and fovDrawing then
-            fovDrawing.Position      = mousePos
-            fovDrawing.Radius        = r
-            fovDrawing.Color         = col
-            fovDrawing.Thickness     = th
-            fovDrawing.Filled        = fil
-            fovDrawing.Transparency  = tr
-            fovDrawing.Visible       = true
+        if S.FOVShape == "Circle" and fovCircle then
+            fovCircle.Position     = mousePos
+            fovCircle.Radius       = r
+            fovCircle.Color        = col
+            fovCircle.Thickness    = th
+            fovCircle.Filled       = fil
+            fovCircle.Transparency = tr
+            fovCircle.Visible      = true
         elseif S.FOVShape == "Square" and fovSquare then
-            fovSquare.Position       = Vector2.new(mousePos.X - r, mousePos.Y - r)
-            fovSquare.Size           = Vector2.new(r * 2, r * 2)
-            fovSquare.Color          = col
-            fovSquare.Thickness      = th
-            fovSquare.Filled         = fil
-            fovSquare.Transparency   = tr
-            fovSquare.Visible        = true
+            fovSquare.Position     = Vector2.new(mousePos.X - r, mousePos.Y - r)
+            fovSquare.Size         = Vector2.new(r * 2, r * 2)
+            fovSquare.Color        = col
+            fovSquare.Thickness    = th
+            fovSquare.Filled       = fil
+            fovSquare.Transparency = tr
+            fovSquare.Visible      = true
         end
     end
 
@@ -221,14 +214,13 @@ local function createSilentAim(userOpts)
 
     local function isKnocked(char)
         local be = char:FindFirstChild("BodyEffects")
-        if be == nil then
+        if not be then
             local folder = workspace:FindFirstChild("Players")
-            local model  = nil
             if folder then
-                model = folder:FindFirstChild(char.Name)
-            end
-            if model then
-                be = model:FindFirstChild("BodyEffects")
+                local model = folder:FindFirstChild(char.Name)
+                if model then
+                    be = model:FindFirstChild("BodyEffects")
+                end
             end
         end
         if be then
@@ -286,7 +278,6 @@ local function createSilentAim(userOpts)
         return nil
     end
 
-    -- prediction: offset world position by velocity * factor
     local function applyPrediction(part)
         local base = part.Position + Vector3.new(0, S.HeadOffset, 0)
         local vel  = Vector3.new(0, 0, 0)
@@ -296,17 +287,12 @@ local function createSilentAim(userOpts)
         if ok and v then
             vel = v
         end
-        local px = (S.PredictionX - 1) / 19   -- 0 at min, 1 at max
-        local py = (S.PredictionY - 1) / 19
-        local predOffset = Vector3.new(
-            vel.X * px * 0.1,
-            vel.Y * py * 0.1,
-            vel.Z * px * 0.1
-        )
-        return base + predOffset
+        -- scale: 1 = no prediction, 20 = full lead (~100ms equivalent)
+        local px = (S.PredictionX - 1) / 19 * 0.1
+        local py = (S.PredictionY - 1) / 19 * 0.1
+        return base + Vector3.new(vel.X * px, vel.Y * py, vel.Z * px)
     end
 
-    -- hitchance roll: returns true if this frame should aim
     local function passesHitchance()
         if S.Hitchance >= 100 then
             return true
@@ -314,47 +300,101 @@ local function createSilentAim(userOpts)
         return math.random(1, 100) <= S.Hitchance
     end
 
-    -- RAYCAST method: cast from camera toward target, confirm LOS
+    -- FIXED raycast: cast from camera toward target, DON'T exclude the target char.
+    -- The first thing the ray hits must be a descendant of targetChar to confirm LOS.
+    -- Excludes only localplayer's own character so the ray doesn't stop at our body.
     local rayParams = RaycastParams.new()
     rayParams.FilterType  = Enum.RaycastFilterType.Exclude
     rayParams.IgnoreWater = true
 
     local function rayCastConfirm(targetPart, targetChar)
-        local camPos  = Camera.CFrame.Position
-        local aimPos  = applyPrediction(targetPart)
-        local dir     = (aimPos - camPos)
-        local dist    = dir.Magnitude
+        local camPos = Camera.CFrame.Position
+        local aimPos = applyPrediction(targetPart)
+        local dir    = aimPos - camPos
+        local dist   = dir.Magnitude
         if dist < 0.1 then
             return true, aimPos
         end
-        local own = LocalPlayer.Character
+
+        -- only exclude our own character, NOT the target
         local excl = {}
+        local own  = LocalPlayer.Character
         if own then
             excl[1] = own
         end
-        excl[#excl + 1] = targetChar
         rayParams.FilterDescendantsInstances = excl
 
-        -- cast a short distance and see if anything blocks it
-        local res = workspace:Raycast(camPos, dir.Unit * (dist - 0.5), rayParams)
+        local res = workspace:Raycast(camPos, dir.Unit * (dist + 2), rayParams)
         if res == nil then
-            -- clear LOS, good to aim
+            -- nothing in the way at all, fine
             return true, aimPos
         end
-        -- hit something that is part of the target char
+        -- first thing hit must belong to the target character
         if res.Instance:IsDescendantOf(targetChar) then
             return true, aimPos
         end
+        -- something else is in the way
         return false, nil
     end
 
+    -- check if a sticky-locked player is still a valid target
+    local function isStickyStillValid(plr)
+        if plr == nil then
+            return false
+        end
+        local char = plr.Character
+        if not char then
+            return false
+        end
+        local hum  = char:FindFirstChildOfClass("Humanoid")
+        local root = char:FindFirstChild("HumanoidRootPart")
+        if not hum or not root then
+            return false
+        end
+        if not isValidTarget(plr, char, hum) then
+            return false
+        end
+        -- still needs to be within max distance (no FOV check while sticky)
+        local wDist = (root.Position - Camera.CFrame.Position).Magnitude
+        if wDist < S.MinDist or wDist > S.MaxDist then
+            return false
+        end
+        return true
+    end
+
     local function getNearestTarget()
-        local bestPlayer  = nil
-        local bestPart    = nil
-        local bestAimPos  = nil
-        local bestDist    = S.FOVRadius + 1
-        local mousePos    = UserInputService:GetMouseLocation()
-        local all         = Players:GetPlayers()
+        local mousePos = UserInputService:GetMouseLocation()
+
+        -- sticky aim: if we have a locked player and they are still valid, stay on them
+        if S.StickyAim and stickyPlayer ~= nil then
+            if isStickyStillValid(stickyPlayer) then
+                local char = stickyPlayer.Character
+                local part = getHitPart(char)
+                if part then
+                    local aimPos = nil
+                    if S.Method == "Raycast" then
+                        local ok, pos = rayCastConfirm(part, char)
+                        if ok then
+                            aimPos = pos
+                        end
+                    else
+                        aimPos = applyPrediction(part)
+                    end
+                    if aimPos then
+                        return stickyPlayer, part, aimPos
+                    end
+                end
+            end
+            -- sticky target no longer valid, clear it
+            stickyPlayer = nil
+        end
+
+        -- normal scan: find nearest player inside FOV
+        local bestPlayer = nil
+        local bestPart   = nil
+        local bestAimPos = nil
+        local bestDist   = S.FOVRadius + 1
+        local all        = Players:GetPlayers()
 
         for i = 1, #all do
             local plr = all[i]
@@ -363,36 +403,33 @@ local function createSilentAim(userOpts)
                 if char then
                     local hum  = char:FindFirstChildOfClass("Humanoid")
                     local root = char:FindFirstChild("HumanoidRootPart")
-                    if hum and root then
-                        if isValidTarget(plr, char, hum) then
-                            local worldPos    = root.Position + Vector3.new(0, S.HeadOffset, 0)
-                            local screenPos, onScreen = Camera:WorldToViewportPoint(worldPos)
-                            if onScreen then
-                                local sDist   = math.sqrt(
-                                    (screenPos.X - mousePos.X)^2 +
-                                    (screenPos.Y - mousePos.Y)^2
-                                )
-                                local wDist   = (root.Position - Camera.CFrame.Position).Magnitude
-                                if wDist >= S.MinDist and wDist <= S.MaxDist then
-                                    if inFOV(screenPos, mousePos) and sDist < bestDist then
-                                        local part = getHitPart(char)
-                                        if part then
+                    if hum and root and isValidTarget(plr, char, hum) then
+                        local worldPos        = root.Position + Vector3.new(0, S.HeadOffset, 0)
+                        local screenPos, onScreen = Camera:WorldToViewportPoint(worldPos)
+                        if onScreen then
+                            local sDist = math.sqrt(
+                                (screenPos.X - mousePos.X)^2 +
+                                (screenPos.Y - mousePos.Y)^2
+                            )
+                            local wDist = (root.Position - Camera.CFrame.Position).Magnitude
+                            if wDist >= S.MinDist and wDist <= S.MaxDist then
+                                if inFOV(screenPos, mousePos) and sDist < bestDist then
+                                    local part = getHitPart(char)
+                                    if part then
+                                        local aimPos = nil
+                                        if S.Method == "Raycast" then
+                                            local ok, pos = rayCastConfirm(part, char)
+                                            if ok then
+                                                aimPos = pos
+                                            end
+                                        else
+                                            aimPos = applyPrediction(part)
+                                        end
+                                        if aimPos then
                                             bestDist   = sDist
                                             bestPlayer = plr
                                             bestPart   = part
-
-                                            if S.Method == "Raycast" then
-                                                local ok, aimPos = rayCastConfirm(part, char)
-                                                if ok then
-                                                    bestAimPos = aimPos
-                                                else
-                                                    bestPlayer = nil
-                                                    bestPart   = nil
-                                                    bestAimPos = nil
-                                                end
-                                            else
-                                                bestAimPos = applyPrediction(part)
-                                            end
+                                            bestAimPos = aimPos
                                         end
                                     end
                                 end
@@ -403,12 +440,15 @@ local function createSilentAim(userOpts)
             end
         end
 
+        -- lock in sticky if enabled and we found someone
+        if S.StickyAim and bestPlayer ~= nil then
+            stickyPlayer = bestPlayer
+        end
+
         return bestPlayer, bestPart, bestAimPos
     end
 
-    -- RenderStepped loop
     local STEP_NAME = string.format("Y1SilentStep_%d_%d", math.floor(os.clock() * 1000), math.random(1, 1000000))
-
     pcall(function()
         RunService:UnbindFromRenderStep(STEP_NAME)
     end)
@@ -441,13 +481,12 @@ local function createSilentAim(userOpts)
         end
     end)
 
-    -- metatable hook (Normal method: redirect mouse.Hit)
+    -- metatable hook
     local mouse    = LocalPlayer:GetMouse()
     local mouseMT  = getrawmetatable(game)
     local oldIndex = mouseMT.__index
 
     setreadonly(mouseMT, false)
-
     mouseMT.__index = newcclosure(function(self, key)
         if running and armed and self == mouse then
             if key == "Hit" and hitOverride and S.Method == "Normal" then
@@ -459,7 +498,6 @@ local function createSilentAim(userOpts)
         end
         return oldIndex(self, key)
     end)
-
     setreadonly(mouseMT, true)
 
     local function setArmed(v)
@@ -470,6 +508,7 @@ local function createSilentAim(userOpts)
         if not v then
             hitOverride    = nil
             targetOverride = nil
+            stickyPlayer   = nil   -- clear sticky when disarmed
         end
         notify()
     end
@@ -513,7 +552,13 @@ local function createSilentAim(userOpts)
         end
     end)
 
-    -- API
+    -- clear sticky when a player leaves
+    conns[#conns + 1] = Players.PlayerRemoving:Connect(function(plr)
+        if stickyPlayer == plr then
+            stickyPlayer = nil
+        end
+    end)
+
     local api = { Settings = S }
 
     function api:Set(name, value)
@@ -559,6 +604,9 @@ local function createSilentAim(userOpts)
             if name == "Enabled" then
                 refreshArmed()
             end
+            if name == "StickyAim" and not value then
+                stickyPlayer = nil
+            end
             return true
         end
         if RANGES[name] then
@@ -595,10 +643,11 @@ local function createSilentAim(userOpts)
 
     function api:GetDebug()
         return {
-            armed        = armed,
-            hasOverride  = hitOverride ~= nil,
-            targetName   = targetOverride and targetOverride.Parent and targetOverride.Parent.Name or "none",
-            method       = S.Method,
+            armed       = armed,
+            hasOverride = hitOverride ~= nil,
+            targetName  = targetOverride and targetOverride.Parent and targetOverride.Parent.Name or "none",
+            sticky      = stickyPlayer and stickyPlayer.Name or "none",
+            method      = S.Method,
         }
     end
 
@@ -610,6 +659,7 @@ local function createSilentAim(userOpts)
         armed          = false
         hitOverride    = nil
         targetOverride = nil
+        stickyPlayer   = nil
         S.Enabled      = false
 
         setreadonly(mouseMT, false)
@@ -619,12 +669,11 @@ local function createSilentAim(userOpts)
         pcall(function()
             RunService:UnbindFromRenderStep(STEP_NAME)
         end)
-
-        if fovDrawing then
+        if fovCircle then
             pcall(function()
-                fovDrawing:Remove()
+                fovCircle:Remove()
             end)
-            fovDrawing = nil
+            fovCircle = nil
         end
         if fovSquare then
             pcall(function()
@@ -632,14 +681,13 @@ local function createSilentAim(userOpts)
             end)
             fovSquare = nil
         end
-
         for i = 1, #conns do
             pcall(function()
                 conns[i]:Disconnect()
             end)
         end
-        conns     = {}
-        stateCbs  = {}
+        conns    = {}
+        stateCbs = {}
         notify()
     end
 
@@ -669,16 +717,18 @@ local function sl(key, name, step, fmt)
 end
 
 local SECTIONS = {
-    -- Main panel
-    { id = "silent", panel = "Main", title = "Silent Aim", search = "Silent Aim", words = "silent aim aimbot bullet redirect mouse",
+    -- Main
+    { id = "silent",  panel = "Main",   title = "Silent Aim",   search = "Silent Aim",   words = "silent aim aimbot bullet redirect mouse",
         switch = "Enabled", keybind = true, mode = true,
         enums = {
             { key = "Method",   name = "Method"    },
             { key = "HitPart",  name = "Hit Part"  },
             { key = "FOVShape", name = "FOV Shape" },
         } },
+    { id = "sticky",  panel = "Main",   title = "Sticky Aim",   search = "Silent Sticky Aim", words = "silent sticky aim lock target stay",
+        switch = "StickyAim" },
 
-    -- Checks panel
+    -- Checks
     { id = "team",    panel = "Checks", title = "Team Check",       search = "Silent Team Check",       words = "silent team teammates",
         switch = "TeamCheck" },
     { id = "ff",      panel = "Checks", title = "Forcefield Check", search = "Silent Forcefield Check", words = "silent forcefield shield spawn",
@@ -690,14 +740,14 @@ local SECTIONS = {
     { id = "dist",    panel = "Checks", title = "Distance",         search = "Silent Distance",         words = "silent distance range min max studs",
         sliders = { sl("MinDist", "Min", 5, "%d"), sl("MaxDist", "Max", 5, "%d") } },
 
-    -- Tuning panel
+    -- Tuning
     { id = "fov",     panel = "Tuning", title = "FOV",              search = "Silent FOV",              words = "silent fov radius field view size",
         sliders = { sl("FOVRadius", "Radius", 5, "%d px") } },
     { id = "showfov", panel = "Tuning", title = "Show FOV",         search = "Silent Show FOV",         words = "silent show fov visual circle square draw",
         switch = "ShowFOV",
-        sliders = { sl("FOVThickness", "Thickness", 1, "%d"), sl("FOVOpacity", "Opacity", 0.05, "%.2f") },
-        colorpick = { key = "FOVColor", name = "FOV Color" },
-        boolrow   = { key = "FOVFilled", name = "Filled" } },
+        boolrow   = { key = "FOVFilled", name = "Filled" },
+        colorpick = { key = "FOVColor",  name = "FOV Color" },
+        sliders   = { sl("FOVThickness", "Thickness", 1, "%d"), sl("FOVOpacity", "Opacity", 0.05, "%.2f") } },
     { id = "offset",  panel = "Tuning", title = "Head Offset",      search = "Silent Head Offset",      words = "silent head offset aim position vertical",
         sliders = { sl("HeadOffset", "Offset", 1, "%d") } },
     { id = "pred",    panel = "Tuning", title = "Prediction",       search = "Silent Prediction",       words = "silent prediction lead velocity movement",
@@ -1002,7 +1052,6 @@ function Silent.build(container, T, H, ctx)
         end)
     end
 
-    -- small inline bool row (Filled toggle etc.)
     local function makeBoolRow(parent, order, bspec)
         local row = new("Frame", {
             Name                   = bspec.name .. "Row",
@@ -1018,22 +1067,19 @@ function Silent.build(container, T, H, ctx)
         end)
     end
 
-    -- small color swatch row (opens a simple RGB slider popup inside the box)
     local function makeColorRow(parent, order, cspec)
         local function clamp01(v)
             return math.clamp(v, 0, 1)
         end
-
         local row = new("Frame", {
             Name                   = cspec.name .. "ColorRow",
             LayoutOrder            = order,
-            Size                   = UDim2.new(1, 0, 0, 0),
-            AutomaticSize          = Enum.AutomaticSize.Y,
+            Size                   = UDim2.new(1, 0, 0, ROW_H),
+            AutomaticSize          = Enum.AutomaticSize.None,
             BackgroundTransparency = 1,
             BorderSizePixel        = 0,
             ClipsDescendants       = true,
         }, parent)
-
         local headerRow = new("Frame", {
             Name                   = "Header",
             Size                   = UDim2.new(1, 0, 0, ROW_H),
@@ -1042,7 +1088,6 @@ function Silent.build(container, T, H, ctx)
         }, row)
         label(headerRow, cspec.name, UDim2.fromOffset(0, 0), UDim2.new(1, -50, 1, 0),
             Enum.Font.GothamMedium, 12, T.ICON)
-
         local swatch = new("TextButton", {
             AutoButtonColor  = false,
             Text             = "",
@@ -1055,7 +1100,6 @@ function Silent.build(container, T, H, ctx)
         corner(swatch, 4)
         stroke(swatch, T.BORDER, 1, 0)
 
-        -- inline R G B sliders that appear below when swatch is clicked
         local expanded = false
         local rgbArea  = new("Frame", {
             Name                   = "RGB",
@@ -1072,10 +1116,12 @@ function Silent.build(container, T, H, ctx)
             Padding             = UDim.new(0, 4),
         }, rgbArea)
 
-        local channels = { "R", "G", "B" }
-        local fills    = {}
-        local knobs    = {}
-        local valLbls  = {}
+        local channels  = { "R", "G", "B" }
+        local fills     = {}
+        local knobs     = {}
+        local valLbls   = {}
+        local tracks    = {}
+        local activeChannel = nil
 
         local function getCurrentRGB()
             local c = api:Get(cspec.key)
@@ -1090,7 +1136,7 @@ function Silent.build(container, T, H, ctx)
 
         local function refreshBars()
             local r, g, b = getCurrentRGB()
-            local vals = { r, g, b }
+            local vals    = { r, g, b }
             for i = 1, 3 do
                 local fr = vals[i]
                 fills[i].Size     = UDim2.new(fr, 0, 1, 0)
@@ -1099,22 +1145,18 @@ function Silent.build(container, T, H, ctx)
             end
         end
 
-        local activeChannel = nil
-
         for ci = 1, 3 do
-            local ch   = channels[ci]
             local chRow = new("Frame", {
                 LayoutOrder            = ci,
                 Size                   = UDim2.new(1, 0, 0, SLIDER_H),
                 BackgroundTransparency = 1,
                 BorderSizePixel        = 0,
             }, rgbArea)
-            label(chRow, ch, UDim2.fromOffset(0, 0), UDim2.new(0, 14, 0, 18),
+            label(chRow, channels[ci], UDim2.fromOffset(0, 0), UDim2.new(0, 14, 0, 18),
                 Enum.Font.GothamBold, 12, T.TEXT_COLOR)
             local vl = label(chRow, "255", UDim2.new(0, 14, 0, 0), UDim2.new(1, -14, 0, 18),
                 Enum.Font.GothamMedium, 12, T.DIM_TEXT, Enum.TextXAlignment.Right)
             valLbls[ci] = vl
-
             local track = new("Frame", {
                 Position         = UDim2.fromOffset(3, 27),
                 Size             = UDim2.new(1, -6, 0, 6),
@@ -1122,6 +1164,7 @@ function Silent.build(container, T, H, ctx)
                 BorderSizePixel  = 0,
             }, chRow)
             corner(track, 3)
+            tracks[ci] = track
             local fill = new("Frame", {
                 Size             = UDim2.new(1, 0, 1, 0),
                 BackgroundColor3 = T.ACCENT,
@@ -1139,6 +1182,8 @@ function Silent.build(container, T, H, ctx)
             }, track)
             corner(knob, 2)
             knobs[ci] = knob
+
+            local idx     = ci
             local hitArea = new("TextButton", {
                 AutoButtonColor    = false,
                 Text               = "",
@@ -1148,8 +1193,6 @@ function Silent.build(container, T, H, ctx)
                 BorderSizePixel    = 0,
                 ZIndex             = 3,
             }, chRow)
-
-            local idx = ci
             hitArea.InputBegan:Connect(function(input)
                 if input.UserInputType == Enum.UserInputType.MouseButton1
                     or input.UserInputType == Enum.UserInputType.Touch then
@@ -1174,7 +1217,7 @@ function Silent.build(container, T, H, ctx)
             if input.UserInputType == Enum.UserInputType.MouseMovement
                 or input.UserInputType == Enum.UserInputType.Touch then
                 local idx   = activeChannel
-                local track = rgbArea:GetChildren()[idx]:FindFirstChildOfClass("Frame")
+                local track = tracks[idx]
                 if track then
                     local w = track.AbsoluteSize.X
                     if w > 0 then
@@ -1215,8 +1258,8 @@ function Silent.build(container, T, H, ctx)
     end
 
     local function makeDropdown(parent, order, title, options, getValue, setValue)
-        local R      = { open = false }
-        local listH  = #options * OPT_H + 6
+        local R     = { open = false }
+        local listH = #options * OPT_H + 6
         R.item = new("Frame", {
             Name                   = title .. "Row",
             LayoutOrder            = order,
@@ -1444,9 +1487,6 @@ function Silent.build(container, T, H, ctx)
         end
     end)
 
-    ---------------------------------------------------------------------
-    -- SECTION BUILDER
-    ---------------------------------------------------------------------
     local sections = {}
 
     local function buildSection(body, def, order)
@@ -1520,7 +1560,6 @@ function Silent.build(container, T, H, ctx)
                 SortOrder           = Enum.SortOrder.LayoutOrder,
                 Padding             = UDim.new(0, BOX_GAP),
             }, box)
-
             local bn = 0
             local function boxOrder()
                 bn = bn + 1
@@ -1560,8 +1599,8 @@ function Silent.build(container, T, H, ctx)
                 end)
                 keyBtn.Activated:Connect(function()
                     if listening == keyBtn then
-                        listening    = nil
-                        keyBtn.Text  = keyLabel()
+                        listening   = nil
+                        keyBtn.Text = keyLabel()
                         return
                     end
                     if listening then
@@ -1691,9 +1730,6 @@ function Silent.build(container, T, H, ctx)
         end
     end
 
-    ---------------------------------------------------------------------
-    -- KEYBIND LISTENING
-    ---------------------------------------------------------------------
     conns[#conns + 1] = UserInputService.InputBegan:Connect(function(input)
         if not running or not listening then
             return
@@ -1722,9 +1758,6 @@ function Silent.build(container, T, H, ctx)
 
     syncHint()
 
-    ---------------------------------------------------------------------
-    -- UNLOAD
-    ---------------------------------------------------------------------
     local function unload()
         if not running then
             return
